@@ -34,6 +34,7 @@
 #ifndef	_KERN_SCHED_PRIM_H_
 #define _KERN_SCHED_PRIM_H_
 
+#include <stdint.h>
 #include <mach/boolean.h>
 #include <mach/message.h>	/* for mach_msg_timeout_t */
 #include <kern/lock.h>
@@ -166,10 +167,11 @@ extern void	stack_free(
  *	to a timeout in ticks (for use by set_timeout).
  *	This conversion rounds UP so that small timeouts
  *	at least wait for one tick instead of not waiting at all.
+ *	It is computed in 64 bits so that long timeouts don't overflow.
  */
 
 #define convert_ipc_timeout_to_ticks(millis)	\
-		(((millis) * hz + 999) / 1000)
+		((natural_t) (((uint64_t) (millis) * hz + 999) / 1000))
 
 void set_pri(thread_t th, int pri, boolean_t resched);
 void do_thread_scan(void);
