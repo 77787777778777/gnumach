@@ -902,6 +902,14 @@ vm_page_t vm_page_grab_contig(
 	order = vm_page_order(size);
 	nr_pages = 1 << order;
 
+	/* The buddy allocator cannot serve blocks of this order: return
+	   NULL rather than tripping an assertion inside it.  Requests
+	   impossible by construction must fail for the caller, not the
+	   kernel; vm_allocate_contiguous is reachable from user space
+	   with an arbitrary size.  */
+	if (order >= VM_PAGE_NR_FREE_LISTS)
+		return NULL;
+
 	/* TODO Allow caller to pass type */
 	mem = vm_page_alloc_pa(order, selector, VM_PT_KERNEL);
 
