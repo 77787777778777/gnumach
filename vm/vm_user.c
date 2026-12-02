@@ -656,6 +656,13 @@ kern_return_t vm_allocate_contiguous(
 	if (size == 0)
 		return KERN_INVALID_ARGUMENT;
 
+	/* A size whose power-of-two rounding exceeds the page allocator's
+	   largest block order can never succeed; return the honest code
+	   here instead of failing inside the allocator on one of its
+	   assertions.  */
+	if (vm_page_order(size) >= VM_PAGE_NR_FREE_LISTS)
+		return KERN_INVALID_ARGUMENT;
+
 	object = vm_object_allocate(size);
 
 	if (object == NULL)

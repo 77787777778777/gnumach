@@ -64,11 +64,6 @@
 #define thread_unpin()
 
 /*
- * Number of free block lists per segment.
- */
-#define VM_PAGE_NR_FREE_LISTS 11
-
-/*
  * The size of a CPU pool is computed by dividing the number of pages in its
  * containing segment by this value.
  */

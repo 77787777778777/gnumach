@@ -52,6 +52,16 @@
 #endif
 
 /*
+ * Number of free block lists per segment.
+ *
+ * This bounds the buddy allocator's largest block order: a request
+ * whose rounded size maps to this order or above can never be served.
+ * vm_page_grab_contig relies on this to reject oversized contiguous
+ * allocations with a failure return instead of an assertion.
+ */
+#define VM_PAGE_NR_FREE_LISTS 11
+
+/*
  *	Management of resident (logical) pages.
  *
  *	A small structure is kept for each resident
