@@ -117,7 +117,8 @@ thread_will_wait(
 	s = splsched();
 	thread_lock(thread);
 
-	assert(thread->wait_result = -1);	/* for later assertions */
+	/* Clear any stale result from a previous wait. */
+	thread->wait_result = -1;
 	thread->state |= TH_WAIT;
 
 	thread_unlock(thread);
@@ -136,13 +137,29 @@ thread_will_wait_with_timeout(
 	thread_t thread,
 	mach_msg_timeout_t msecs)
 {
-	natural_t ticks = convert_ipc_timeout_to_ticks(msecs);
+	thread_will_wait_with_ticks(thread,
+		convert_ipc_timeout_to_ticks(msecs));
+}
+
+/*
+ *	Routine:	thread_will_wait_with_ticks
+ *	Purpose:
+ *		As thread_will_wait_with_timeout, but the timeout is
+ *		given in ticks directly.
+ */
+
+void
+thread_will_wait_with_ticks(
+	thread_t thread,
+	unsigned int ticks)
+{
 	spl_t	s;
 
 	s = splsched();
 	thread_lock(thread);
 
-	assert(thread->wait_result = -1);	/* for later assertions */
+	/* Clear any stale result from a previous wait. */
+	thread->wait_result = -1;
 	thread->state |= TH_WAIT;
 
 	set_timeout(&thread->timer, ticks);
@@ -246,7 +263,8 @@ thread_handoff(
 
 	thread_lock(old);
 	old->swap_func = continuation;
-	assert(old->wait_result = -1);		/* for later assertions */
+	/* Clear any stale result from a previous wait. */
+	old->wait_result = -1;
 
 	if (old->state == TH_RUN) {
 		/*
