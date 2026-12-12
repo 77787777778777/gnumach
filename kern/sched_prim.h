@@ -101,6 +101,10 @@ extern void	thread_will_wait(
 extern void	thread_will_wait_with_timeout(
 	thread_t	thread,
 	mach_msg_timeout_t msecs);
+/* As thread_will_wait_with_timeout, timeout already in ticks. */
+extern void	thread_will_wait_with_ticks(
+	thread_t	thread,
+	unsigned int ticks);
 extern boolean_t thread_handoff(
 	thread_t	old_thread,
 	continuation_t	continuation,

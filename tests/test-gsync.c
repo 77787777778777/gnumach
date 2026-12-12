@@ -114,9 +114,47 @@ static void test_single_from_thread()
   ASSERT(single_shared == 11, "wake didn't mutate");
 }
 
+/* Setter that mutates the word without waking: models an unlock
+   whose wakeup RPC is lost (fault/cancel/suspend between the
+   atomic exchange and gsync_wake).  The waiter must still return
+   KERN_INVALID_ARGUMENT via its periodic recheck instead of
+   sleeping forever (untimed) or for the full budget (timed). */
+static void lost_wakeup_setter(void *arg)
+{
+  msleep(100);
+  single_shared = (uint32_t)(long)arg;
+  thread_terminate(mach_thread_self());
+  FAILURE("thread_terminate");
+}
+
+static void test_lost_wakeup()
+{
+  int err;
+
+  /* Untimed wait on a word mutated without a wake. */
+  single_shared = 20;
+  test_thread_start(mach_task_self(), lost_wakeup_setter, (void*)21);
+  err = gsync_wait(mach_task_self(), (vm_offset_t)&single_shared, 20, 0, 0, 0);
+  ASSERT(err == KERN_INVALID_ARGUMENT,
+         "untimed wait did not notice lost wakeup via recheck");
+  ASSERT(single_shared == 21, "lost wakeup setter didn't store");
+
+  /* Timed with a budget far longer than the setter delay: the
+     recheck must surface the change mid-budget, not at expiry
+     (which would return KERN_TIMEDOUT after 5000 ms). */
+  single_shared = 22;
+  test_thread_start(mach_task_self(), lost_wakeup_setter, (void*)23);
+  err = gsync_wait(mach_task_self(), (vm_offset_t)&single_shared, 22, 0,
+                   5000, GSYNC_TIMED);
+  ASSERT(err == KERN_INVALID_ARGUMENT,
+         "timed wait did not notice lost wakeup via recheck");
+  ASSERT(single_shared == 23, "timed lost wakeup setter didn't store");
+}
+
 int main(int argc, char *argv[], int envc, char *envp[])
 {
   test_single_from_thread();
+  test_lost_wakeup();
   test_single();
   return 0;
 }

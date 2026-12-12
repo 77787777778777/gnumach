@@ -21,6 +21,7 @@
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <kern/list.h>
+#include <kern/mach_clock.h>
 #include <vm/vm_map.h>
 #include <vm/vm_kern.h>
 #include <machine/locore.h>
@@ -224,11 +225,32 @@ temp_mapping (struct vm_args *vap, vm_offset_t addr, vm_prot_t prot)
 kern_return_t gsync_wait (task_t task, vm_offset_t addr,
   unsigned int lo, unsigned int hi, natural_t msec, int flags)
 {
+  /* Re-check the word periodically instead of sleeping until
+     woken: the waker can lose its wake RPC between mutating
+     the word and gsync_wake (fault, cancel, suspend, longjmp),
+     leaving waiters asleep forever on a word that has already
+     changed.  On recheck, a changed word returns
+     KERN_INVALID_ARGUMENT (callers re-examine it); an unchanged
+     timed wait still ends in KERN_TIMEDOUT at its deadline.
+     Untimed rechecks double 50 ms to 1 s.  Timed slices are
+     charged against an absolute elapsed_ticks deadline; see
+     the arm site for the set_timeout +1 accounting. */
+  const natural_t recheck_ticks =
+    convert_ipc_timeout_to_ticks (50);
+  const natural_t recheck_max_ticks =
+    convert_ipc_timeout_to_ticks (1000);
+  boolean_t timed = (flags & GSYNC_TIMED) != 0;
+  unsigned long deadline = timed
+    ? elapsed_ticks + convert_ipc_timeout_to_ticks (msec) : 0;
+  natural_t next_recheck_ticks = recheck_ticks;
+
   if (task == 0)
     return (KERN_INVALID_TASK);
   else if (addr % sizeof (int) != 0)
     return (KERN_INVALID_ADDRESS);
 
+again:
+  ;
   struct gsync_waiter w;
   struct vm_args va;
   boolean_t remote = task != current_task ();
@@ -323,10 +345,26 @@ kern_return_t gsync_wait (task_t task, vm_offset_t addr,
   list_add (runp->prev, runp, &w.link);
   w.waiter = current_thread ();
 
-  if (flags & GSYNC_TIMED)
-    thread_will_wait_with_timeout (w.waiter, msec);
-  else
-    thread_will_wait (w.waiter);
+  natural_t sub_ticks = timed ? recheck_ticks : next_recheck_ticks;
+
+  if (timed)
+    {
+      /* Signed: a passed deadline reads exhausted, not huge. */
+      long remaining = (long) (deadline - elapsed_ticks);
+
+      if (remaining <= 0)
+        {
+          /* Budget spent re-probing: real timeout. */
+          list_remove (&w.link);
+          kmutex_unlock (&hbp->lock);
+          return KERN_TIMEDOUT;
+        }
+      if ((unsigned long) remaining < sub_ticks)
+        sub_ticks = (natural_t) remaining;
+    }
+  /* set_timeout adds +1 per arm; arm a tick short so slices
+     sum to the budget/deadline (sub_ticks >= 1 here). */
+  thread_will_wait_with_ticks (w.waiter, sub_ticks - 1);
 
   kmutex_unlock (&hbp->lock);
   thread_block (thread_no_continuation);
@@ -341,11 +379,26 @@ kern_return_t gsync_wait (task_t task, vm_offset_t addr,
         list_remove (&w.link);
       kmutex_unlock (&hbp->lock);
 
+      if (current_thread()->wait_result == THREAD_TIMED_OUT)
+        {
+          /* Slice expired: re-read the word and re-sleep, unless
+             timed out for real (deadline check at arm time). */
+          if (!timed
+              && next_recheck_ticks < recheck_max_ticks)
+            {
+              next_recheck_ticks *= 2;
+              if (next_recheck_ticks > recheck_max_ticks)
+                next_recheck_ticks = recheck_max_ticks;
+            }
+          goto again;
+        }
+
       /* Map the error code. */
       ret = current_thread()->wait_result == THREAD_INTERRUPTED ?
         KERN_INTERRUPTED : KERN_TIMEDOUT;
     }
 
+out:
   return (ret);
 }
 
