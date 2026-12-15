@@ -132,7 +132,7 @@ timeout_data_t	recompute_priorities_timer;
 decl_simple_lock_data(static,	wait_lock[NUMQUEUES]);	 /* Lock for... */
 queue_head_t		wait_queue[NUMQUEUES];
 
-#ifdef MACH_LDEBUG
+#if MACH_LDEBUG
 #define waitq_lock(wl)		\
 MACRO_BEGIN \
 	assert_splsched(); \

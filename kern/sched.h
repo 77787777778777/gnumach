@@ -75,7 +75,7 @@ typedef struct run_queue	*run_queue_t;
 #define RUN_QUEUE_NULL	((run_queue_t) 0)
 
 /* Shall be taken at splsched only */
-#ifdef MACH_LDEBUG
+#if MACH_LDEBUG
 #define runq_lock(rq)		\
 MACRO_BEGIN \
 	assert_splsched(); \

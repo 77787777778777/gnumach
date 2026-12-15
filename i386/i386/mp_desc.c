@@ -74,7 +74,7 @@ vm_offset_t	int_stack_base[NCPUS];
  * Whether we are currently handling an interrupt.
  * To catch code erroneously taking non-irq-safe locks.
  */
-#ifdef MACH_LDEBUG
+#if MACH_LDEBUG
 unsigned long	in_interrupt[NCPUS];
 #endif
 

@@ -782,7 +782,7 @@ ENTRY(all_intrs)
 	TIME_INT_ENTRY			/* do timing */
 #endif
 
-#ifdef MACH_LDEBUG
+#if MACH_LDEBUG
 	incl	CX(EXT(in_interrupt),%edx)
 #endif
 
@@ -791,7 +791,7 @@ ENTRY(all_intrs)
 LEXT(return_to_iret)			/* to find the return from calling interrupt) */
 
 	CPU_NUMBER(%edx)
-#ifdef MACH_LDEBUG
+#if MACH_LDEBUG
 	decl	CX(EXT(in_interrupt),%edx)
 #endif
 

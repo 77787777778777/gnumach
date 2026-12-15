@@ -89,7 +89,7 @@ extern struct processor_set	default_pset;
 extern struct processor_set	*slave_pset;
 #endif
 
-#ifdef MACH_LDEBUG
+#if MACH_LDEBUG
 #define pset_idle_lock()	\
 MACRO_BEGIN \
 	assert_splsched(); \
