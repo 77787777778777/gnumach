@@ -64,6 +64,7 @@
 #include <kern/printf.h>
 #include <kern/thread.h>
 #include <kern/slab.h>
+#include <kern/atomic.h>
 
 #include <kern/lock.h>
 
@@ -158,6 +159,60 @@ char	*pv_lock_table;		/* pointer to array of bits */
 
 /* Has pmap_init completed? */
 boolean_t	pmap_initialized = FALSE;
+
+/*
+ * TRUE if the boot CPU is i486-or-newer, sampled once at first use
+ * (see pmap_cpu_has_machine_ncache() below). machine_slot[] is
+ * filled before setup_main() runs (and secondary CPUs copy the
+ * boot CPU's type in mp_desc.c), so this never changes after boot.
+ * Caching the answer keeps pmap_enter() from reloading
+ * machine_slot[cpu_number()].cpu_type on every fault. It only gates
+ * the NCACHE/WTHRU bits for non-physmem pages, which a pre-i486
+ * kernel build could not set anyway.
+ */
+static boolean_t pmap_cpu_has_ncache;
+static boolean_t pmap_cpu_ncache_sampled;
+
+/*
+ * Return the cached i486-or-newer answer, sampling it on first use.
+ *
+ * machine_slot[0].cpu_type is final before setup_main() (see
+ * model_dep.c), so sampling here rather than in pmap_init() keeps
+ * the answer correct even for the pmap_steal_memory() entries that
+ * run inside vm_page_bootstrap(), before pmap_init() is reached:
+ * those map managed RAM either way, but a future early caller
+ * mapping device memory must not read a stale FALSE and skip the
+ * cache bits the old per-enter reload would have set. The sampled
+ * flag is separate from pmap_initialized, which also gates
+ * valid_page(), so an early sample must not mark the pmap module
+ * initialized. APs cannot fault before start_other_cpus() in
+ * start_kernel_threads(); the value is published before the
+ * sampled flag (release store pairing with the acquire load in
+ * the reader; every racing setter writes the same value from
+ * the immutable boot slot).
+ */
+static boolean_t
+pmap_cpu_has_machine_ncache(void)
+{
+	boolean_t has_ncache;
+
+	if (__atomic_load_n(&pmap_cpu_ncache_sampled, __ATOMIC_ACQUIRE))
+		return atomic_load(&pmap_cpu_has_ncache);
+
+	/*
+	 * First use: derive the answer from the immutable boot slot
+	 * and publish it. The value must be stored before the sampled
+	 * flag: relaxed atomics alone do not guarantee that a reader
+	 * observing sampled==TRUE also observes the value, so the
+	 * writes go through a release exchange on the flag, pairing
+	 * with the acquire load above. Racing setters write the same
+	 * derived value, so no lock is needed.
+	 */
+	has_ncache = (machine_slot[0].cpu_type >= CPU_TYPE_I486);
+	atomic_store(&pmap_cpu_has_ncache, has_ncache);
+	atomic_swap_rel(&pmap_cpu_ncache_sampled, TRUE);
+	return has_ncache;
+}
 
 /*
  *	Range of kernel virtual addresses available for kernel memory mapping.
@@ -1224,6 +1279,8 @@ void pmap_init(void)
 
 	/*
 	 * Indicate that the PMAP module is now fully initialized.
+	 * pmap_cpu_has_ncache is sampled lazily by
+	 * pmap_cpu_has_machine_ncache(); see the comment there.
 	 */
 	pmap_initialized = TRUE;
 }
@@ -2228,11 +2285,23 @@ static inline pt_entry_t* pmap_expand(pmap_t pmap, vm_offset_t v, int spl)
  *	NB:  This is the only routine which MAY NOT lazy-evaluate
  *	or lose information.  That is, this routine must actually
  *	insert this page into the given map NOW.
+ *
+ *	page, when non-NULL, is the descriptor for pa and lets the
+ *	physmem test read seg_index directly instead of rescanning
+ *	the segment list. A NULL page means the caller only has a
+ *	raw physical address (device memory, kernel mappings made
+ *	from memory_object_data_memory), so the scan is kept.
+ *	pmap_enter_page() passes NULL for private descriptors too:
+ *	their phys_addr is the device address itself, which can
+ *	still fall inside a managed segment range on machines with
+ *	overlapping device apertures, so the scan must decide
+ *	rather than assuming "not physmem".
  */
-void pmap_enter(
+static void pmap_enter_internal(
 	pmap_t			pmap,
 	vm_offset_t		v,
 	phys_addr_t		pa,
+	struct vm_page		*page,
 	vm_prot_t		prot,
 	boolean_t		wired)
 {
@@ -2290,7 +2359,9 @@ Retry:
 
 	pte = pmap_expand(pmap, v, spl);
 
-	if (vm_page_ready())
+	if (page != NULL && vm_page_ready())
+		is_physmem = vm_page_managed(page);
+	else if (vm_page_ready())
 		is_physmem = (vm_page_lookup_pa(pa) != NULL);
 	else
 		is_physmem = (pa < biosmem_directmap_end());
@@ -2315,7 +2386,7 @@ Retry:
 		template |= INTEL_PTE_USER;
 	    if (prot & VM_PROT_WRITE)
 		template |= INTEL_PTE_WRITE;
-	    if (machine_slot[cpu_number()].cpu_type >= CPU_TYPE_I486
+	    if (pmap_cpu_has_machine_ncache()
 		&& !is_physmem)
 		template |= INTEL_PTE_NCACHE|INTEL_PTE_WTHRU;
 	    if (wired)
@@ -2427,7 +2498,7 @@ Retry:
 		template |= INTEL_PTE_USER;
 	    if (prot & VM_PROT_WRITE)
 		template |= INTEL_PTE_WRITE;
-	    if (machine_slot[cpu_number()].cpu_type >= CPU_TYPE_I486
+	    if (pmap_cpu_has_machine_ncache()
 		&& !is_physmem)
 		template |= INTEL_PTE_NCACHE|INTEL_PTE_WTHRU;
 	    if (wired)
@@ -2450,6 +2521,55 @@ Retry:
 	}
 
 	PMAP_READ_UNLOCK(pmap, spl);
+}
+
+/*
+ *	Enter a mapping from a raw physical address. Used for device
+ *	memory and kernel mappings whose pages have no descriptor;
+ *	segment membership is decided by scanning the segment list.
+ */
+void pmap_enter(
+	pmap_t			pmap,
+	vm_offset_t		v,
+	phys_addr_t		pa,
+	vm_prot_t		prot,
+	boolean_t		wired)
+{
+	pmap_enter_internal(pmap, v, pa, NULL, prot, wired);
+}
+
+/*
+ *	Enter a mapping for a page descriptor.
+ *
+ *	A real (non-private, non-fictitious) page passes its descriptor
+ *	through, so the physmem test is a seg_index check. Private
+ *	and fictitious descriptors do not name a managed page through
+ *	seg_index (private pages carry a raw device address,
+ *	fictitious pages have no physical page at all), so enter them
+ *	with a NULL descriptor and let the internal path decide from
+ *	the address alone. Passing a fictitious page is a caller bug:
+ *	convert it with vm_page_convert() first. The explicit check
+ *	keeps that bug from silently mapping vm_page_fictitious_addr
+ *	when asserts are compiled out; the mapping is skipped and
+ *	reported instead, since pmap_enter has no error return.
+ */
+void pmap_enter_page(
+	pmap_t			pmap,
+	vm_offset_t		v,
+	vm_page_t		page,
+	vm_prot_t		prot,
+	boolean_t		wired)
+{
+	if (page->fictitious) {
+		assert(!page->fictitious);
+		printf("pmap_enter_page: fictitious page at %zx, skipping\n",
+		       (size_t) v);
+		return;
+	}
+	if (page->private)
+		pmap_enter_internal(pmap, v, page->phys_addr, NULL, prot, wired);
+	else
+		pmap_enter_internal(pmap, v, page->phys_addr, page, prot, wired);
 }
 
 /*

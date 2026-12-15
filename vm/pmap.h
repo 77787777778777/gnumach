@@ -43,6 +43,7 @@
 #include <mach/vm_prot.h>
 #include <mach/boolean.h>
 #include <kern/thread.h>
+#include <vm/vm_types.h>
 
 /*
  *	The following is a description of the interface to the
@@ -102,6 +103,15 @@ extern void pmap_destroy(pmap_t pmap);
 /* Enter a mapping */
 extern void pmap_enter(pmap_t pmap, vm_offset_t va, phys_addr_t pa,
 		       vm_prot_t prot, boolean_t wired);
+
+/*
+ * Enter a mapping for a page descriptor. The caller already holds
+ * the descriptor, so the machine-dependent code can test segment
+ * membership from the descriptor instead of rescanning the segment
+ * list for the physical address on every entry.
+ */
+extern void pmap_enter_page(pmap_t pmap, vm_offset_t va, vm_page_t page,
+			    vm_prot_t prot, boolean_t wired);
 
 
 /*

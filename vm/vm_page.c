@@ -1691,6 +1691,26 @@ vm_page_lookup_pa(phys_addr_t pa)
     return NULL;
 }
 
+/*
+ * Return TRUE if the descriptor belongs to a managed segment.
+ *
+ * This is the vm_page_lookup_pa(page->phys_addr) != NULL membership
+ * test without materializing the descriptor. The segment list is
+ * fixed at vm_page_setup() time (vm_page_manage() only releases
+ * pages that already belong to a segment), so callers on the fault
+ * path can test a page descriptor's seg_index directly instead of
+ * rescanning the list for every entry. Before setup completes
+ * vm_page_segs_size is still zero and every descriptor reads as
+ * unmanaged; pmap_enter falls back to its address-based test in
+ * that window.
+ */
+boolean_t
+vm_page_managed(const struct vm_page *page)
+{
+    return (!page->fictitious && !page->private
+	    && page->seg_index < vm_page_segs_size);
+}
+
 static struct vm_page_seg *
 vm_page_lookup_seg(const struct vm_page *page)
 {
