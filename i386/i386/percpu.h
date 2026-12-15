@@ -75,6 +75,14 @@ struct percpu {
     struct processor	processor;
     thread_t		active_thread;
     vm_offset_t		active_stack;
+    /* Last FS/GS bases written by switch_ktss() on this CPU.
+     * Lets the next switch skip serializing wrmsrs when the
+     * incoming thread uses the same bases (the common case:
+     * consecutive threads in tasks that never touch FS/GS).
+     * Zero-initialized; a real user base of 0 still compares
+     * equal and correctly skips the write. */
+    unsigned long	last_fsbase;
+    unsigned long	last_gsbase;
 /*
     struct machine_slot	machine_slot;
     struct mp_desc_table mp_desc_table;

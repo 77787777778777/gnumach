@@ -221,16 +221,41 @@ void switch_ktss(pcb_t pcb)
     }
 #else /* MACH_PV_DESCRIPTORS */
 
-    /* Copy in the per-thread GDT slots.  No reloading is necessary
-       because just restoring the segment registers on the way back to
-       user mode reloads the shadow registers from the in-memory GDT.  */
-    memcpy (gdt_desc_p (mycpu, USER_GDT),
-        pcb->ims.user_gdt, sizeof pcb->ims.user_gdt);
+    /* Copy in the per-thread GDT slots only when they differ from
+       what this CPU already holds. Most tasks never install a user
+       GDT, so pcb->ims.user_gdt holds zeros (pcb_init memsets the
+       pcb) and the CPU slots already hold the static template:
+       the unconditional 32-byte memcpy (USER_GDT_SLOTS is 2) was
+       pure overhead on every context switch. memcmp against the
+       live slots costs one short compare in the common case and
+       stays correct when a task does install descriptors via
+       thread_setstatus. No reloading is necessary because just
+       restoring the segment registers on the way back to user
+       mode reloads the shadow registers from the in-memory GDT. */
+    if (memcmp (gdt_desc_p (mycpu, USER_GDT),
+        pcb->ims.user_gdt, sizeof pcb->ims.user_gdt) != 0)
+	memcpy (gdt_desc_p (mycpu, USER_GDT),
+	    pcb->ims.user_gdt, sizeof pcb->ims.user_gdt);
 #endif /* MACH_PV_DESCRIPTORS */
 
 #if defined(__x86_64__) && !defined(USER32)
-	wrmsr(MSR_REG_FSBASE, pcb->ims.sbs.fsbase);
-	wrmsr(MSR_REG_KGSBASE, pcb->ims.sbs.gsbase);
+    {
+	struct percpu *pc = &percpu_array[mycpu];
+
+	/* wrmsr is serializing; skip it when this CPU already holds
+	   the incoming thread's bases. Consecutive switches between
+	   threads of tasks that never set FS/GS (or set identical
+	   values) hit this almost always. The shadow lives in
+	   percpu so no rdmsr is needed to compare. */
+	if (pc->last_fsbase != pcb->ims.sbs.fsbase) {
+	    wrmsr(MSR_REG_FSBASE, pcb->ims.sbs.fsbase);
+	    pc->last_fsbase = pcb->ims.sbs.fsbase;
+	}
+	if (pc->last_gsbase != pcb->ims.sbs.gsbase) {
+	    wrmsr(MSR_REG_KGSBASE, pcb->ims.sbs.gsbase);
+	    pc->last_gsbase = pcb->ims.sbs.gsbase;
+	}
+    }
 #endif
 
 	db_load_context(pcb);
