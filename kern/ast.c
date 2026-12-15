@@ -214,7 +214,9 @@ ast_check(void)
 			runq_unlock(rq);
 		    }
 
-		    if (rq->low <= thread->sched_pri) {
+		    /* Strict <: equal-priority peers do not preempt
+		     * here; see the csw_needed note in sched.h. */
+		    if (rq->low < thread->sched_pri) {
 			ast_on(mycpu, AST_BLOCK);
 			break;
 		    }
