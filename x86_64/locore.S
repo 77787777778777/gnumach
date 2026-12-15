@@ -1509,14 +1509,11 @@ _syscall64_restore_state:
 	movq	TH_PCB(%r11),%r11		/* point to pcb */
 	addq	$ PCB_ISS,%r11			/* point to saved state */
 
-	/* Restore syscall args. Note: we can't restore the syscall number in
-	 * RAX because it needs to hold the return value.*/
-	mov	R_EDI(%r11),%rdi	/* syscall arg0 */
-	mov	R_ESI(%r11),%rsi	/* syscall arg1 */
-	mov	R_EDX(%r11),%rdx	/* syscall arg2 */
-	mov	R_R10(%r11),%r10	/* syscall arg3 */
-	mov	R_R8(%r11),%r8		/* syscall arg4 */
-	mov	R_R9(%r11),%r9		/* syscall arg5 */
+	/* Do not restore syscall args (rdi/rsi/rdx/r10/r8/r9): they
+	 * are caller-saved, dead on return per the ABI, and the
+	 * saved copies in iss remain for thread_get_state/examine
+	 * readers. We can't restore the syscall number in RAX
+	 * either, since it holds the return value. */
 
 	mov	R_UESP(%r11),%rsp	/* callee-preserved register,
 					 * also switch back to user stack */
