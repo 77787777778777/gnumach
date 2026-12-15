@@ -43,6 +43,7 @@
 #include <kern/ipc_host.h>
 #include <kern/mach_clock.h>
 #include <kern/mach_host.server.h>
+#include <kern/counters.h>
 #include <mach/vm_param.h>
 
 #ifdef __x86_64__
@@ -209,6 +210,45 @@ kern_return_t	host_info(
 		return KERN_SUCCESS;
 	    }
 #endif /* __x86_64__ */
+
+	case HOST_COUNTERS_INFO:
+	    {
+#if	MACH_COUNTERS
+		host_counters_info_t counters_info;
+
+		if (*count < HOST_COUNTERS_INFO_COUNT)
+			return KERN_FAILURE;
+
+		counters_info = (host_counters_info_t) info;
+
+		counters_info->invoke_hits = c_thread_invoke_hits;
+		counters_info->invoke_misses = c_thread_invoke_misses;
+		counters_info->invoke_csw = c_thread_invoke_csw;
+		counters_info->handoff_hits = c_thread_handoff_hits;
+		counters_info->handoff_misses = c_thread_handoff_misses;
+		counters_info->msg_block_fast = c_mach_msg_trap_block_fast;
+		counters_info->msg_block_slow = c_mach_msg_trap_block_slow;
+		counters_info->msg_block_exc = c_mach_msg_trap_block_exc;
+		counters_info->mqueue_send_block = c_ipc_mqueue_send_block;
+		counters_info->mqueue_receive_block_user =
+			c_ipc_mqueue_receive_block_user;
+		counters_info->exception_raise_block = c_exception_raise_block;
+		counters_info->ast_taken_block = c_ast_taken_block;
+		counters_info->swtch_block = c_swtch_block;
+		counters_info->thread_switch_block = c_thread_switch_block;
+		counters_info->thread_switch_handoff = c_thread_switch_handoff;
+		counters_info->vm_fault_block_user =
+			c_vm_fault_page_block_busy_user;
+		counters_info->vm_page_wait_block_user =
+			c_vm_page_wait_block_user;
+
+		*count = HOST_COUNTERS_INFO_COUNT;
+		return KERN_SUCCESS;
+#else	/* !MACH_COUNTERS */
+		return KERN_INVALID_ARGUMENT;
+#endif	/* MACH_COUNTERS */
+	    }
+
 	default:
 		return KERN_INVALID_ARGUMENT;
 	}

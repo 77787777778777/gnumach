@@ -50,8 +50,16 @@ AC_DEFINE([FAST_TAS], [0], [FAST_TAS])
 # Cache footprint support.
 AC_DEFINE([HW_FOOTPRINT], [0], [HW_FOOTPRINT])
 
-# Counters.
-AC_DEFINE([MACH_COUNTERS], [0], [MACH_COUNTERS])
+# Counters. Profiling builds enable this to record block/handoff
+# path hits (kern/counters.c); the counters are read back via
+# the HOST_COUNTERS_INFO host_info flavor (kern/host.c).
+AC_ARG_ENABLE([counters],
+  AS_HELP_STRING([--enable-counters], [enable kernel counters for profiling]))
+[if [ x"$enable_counters" = xyes ]; then]
+  AC_DEFINE([MACH_COUNTERS], [1], [MACH_COUNTERS])
+[else]
+  AC_DEFINE([MACH_COUNTERS], [0], [MACH_COUNTERS])
+[fi]
 
 # IPC debugging interface.
 AC_DEFINE([MACH_DEBUG], [1], [MACH_DEBUG])
