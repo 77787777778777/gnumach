@@ -163,8 +163,11 @@ ENTRY(spl7)
 	/* just clear IF */
 	cli
 	CPU_NUMBER(%edx)
-	movl    $SPL7,%eax
-	xchgl   CX(EXT(curr_ipl),%rdx),%eax
+	/* Interrupts are off and curr_ipl is per-CPU: only this CPU
+	 * writes its slot, so a plain load/store replaces the locked
+	 * exchange (which forces full memory ordering per call). */
+	movl    CX(EXT(curr_ipl),%rdx),%eax	/* previous ipl */
+	movl    $SPL7,CX(EXT(curr_ipl),%rdx)	/* set ipl */
 	ret
 
 ENTRY(splx)
@@ -293,7 +296,12 @@ spl:
 #endif
 	cli				/* disable interrupts */
 	CPU_NUMBER(%eax)
-	xchgl	CX(EXT(curr_ipl),%rax),%edx	/* set ipl */
+	/* Interrupts off, per-CPU slot: plain load/store (see spl7).
+	 * %ecx temps the new value so %edx ends holding the previous
+	 * ipl, exactly as the locked exchange left it for the tail. */
+	movl	%edx,%ecx
+	movl	CX(EXT(curr_ipl),%rax),%edx	/* previous ipl */
+	movl	%ecx,CX(EXT(curr_ipl),%rax)	/* set ipl */
 #ifdef MACH_XEN
 	XEN_SETMASK()			/* program PICs with new mask */
 #endif
