@@ -120,7 +120,18 @@ int		vm_object_absent_max = 50;
 boolean_t	vm_fault_dirty_handling = FALSE;
 boolean_t	vm_fault_interruptible = TRUE;
 
-boolean_t	software_reference_bits = TRUE;
+/*
+ * Software reference tracking is off: faults no longer maintain
+ * the per-page reference bit or re-queue pages for recency.
+ * Pageout already samples the hardware A/D bits
+ * (pmap_is_referenced at vm_page.c pageout scan), and
+ * vm_page_seg_refill_inactive() clears both bits when demoting
+ * active pages, so aging is driven by actual accesses observed
+ * by hardware rather than by fault-path queue churn under the
+ * global queue lock. Fault-finish only inserts a page into the
+ * active queue if it is not already queued (see vm_fault()).
+ */
+boolean_t	software_reference_bits = FALSE;
 
 #if	MACH_KDB
 extern struct db_watchpoint *db_watchpoint_list;
@@ -588,14 +599,22 @@ vm_fault_return_t vm_fault_page(
 			 */
 
 			if (!software_reference_bits) {
+				/*
+				 * Count reactivations of inactive pages,
+				 * but leave the page queued: fault-finish
+				 * (vm_fault()) inserts only unqueued pages,
+				 * and pageout\'s hardware-bit scan decides
+				 * promotion. Removing here forced an
+				 * unconditional re-activate at fault-finish
+				 * (segment-lock round-trip) for pages that
+				 * were already live.
+				 */
 				vm_page_lock_queues();
 				if (m->inactive)  {
 				    	vm_stat_sample(SAMPLED_PC_VM_REACTIVATION_FAULTS);
 					vm_stat.reactivations++;
 					atomic_fetch_add(&current_task()->reactivations, 1);
 				}
-
-				VM_PAGE_QUEUES_REMOVE(m);
 				vm_page_unlock_queues();
 			}
 
@@ -1528,12 +1547,21 @@ kern_return_t vm_fault(
 			vm_page_wire(m);
 		else
 			vm_page_unwire(m);
-	} else if (software_reference_bits) {
+	} else {
+		/*
+		 * Insert into the active queue only if the page is
+		 * not already queued. Already-queued pages keep their
+		 * queue position: recency is conveyed by the hardware
+		 * reference bit the pageout scan samples, not by
+		 * move-to-tail on every fault. Unconditional
+		 * vm_page_activate() would take the segment lock twice
+		 * (remove + re-add) on the fault path for pages that
+		 * are already live, purely for LRU recency.
+		 */
 		if (!m->active && !m->inactive)
 			vm_page_activate(m);
-		m->reference = TRUE;
-	} else {
-		vm_page_activate(m);
+		if (software_reference_bits)
+			m->reference = TRUE;
 	}
 	vm_page_unlock_queues();
 
