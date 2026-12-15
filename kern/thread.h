@@ -405,7 +405,7 @@ extern void		thread_unfreeze(
 #define thread_pcb(th)		((th)->pcb)
 
 /* Shall be taken at splsched only */
-#ifdef MACH_LDEBUG
+#if MACH_LDEBUG
 #define thread_lock(th)		\
 MACRO_BEGIN \
 	assert_splsched(); \
