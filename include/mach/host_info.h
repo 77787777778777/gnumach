@@ -56,6 +56,10 @@ typedef char	kernel_version_t[KERNEL_VERSION_MAX];
 #ifdef __x86_64__
 #define	HOST_EFI_SYSTAB		5	/* EFI System table. */
 #endif /* __x86_64__ */
+/* Kernel profiler counters (mach_msg block paths, handoff/invoke
+ * hits and misses); only present in --enable-counters kernels,
+ * flavor returns KERN_INVALID_ARGUMENT otherwise. */
+#define	HOST_COUNTERS_INFO	6	/* kernel counters snapshot */
 
 struct host_basic_info {
 	integer_t	max_cpus;	/* max number of cpus possible */
@@ -101,5 +105,33 @@ typedef uint64_t *host_efi_systab_t;
 #define HOST_NO_UEFI (~0ULL)
 
 #endif /* __x86_64__ */
+
+/* Snapshot layout for HOST_COUNTERS_INFO. Field order must match
+ * the fill order in kern/host.c host_info(). Values are raw
+ * mach_counter_t (unsigned int) widened to integer_t slots. */
+struct host_counters_info {
+	integer_t	invoke_hits;
+	integer_t	invoke_misses;
+	integer_t	invoke_csw;
+	integer_t	handoff_hits;
+	integer_t	handoff_misses;
+	integer_t	msg_block_fast;
+	integer_t	msg_block_slow;
+	integer_t	msg_block_exc;
+	integer_t	mqueue_send_block;
+	integer_t	mqueue_receive_block_user;
+	integer_t	exception_raise_block;
+	integer_t	ast_taken_block;
+	integer_t	swtch_block;
+	integer_t	thread_switch_block;
+	integer_t	thread_switch_handoff;
+	integer_t	vm_fault_block_user;
+	integer_t	vm_page_wait_block_user;
+};
+
+typedef	struct host_counters_info	host_counters_info_data_t;
+typedef struct host_counters_info	*host_counters_info_t;
+#define	HOST_COUNTERS_INFO_COUNT \
+		(sizeof(host_counters_info_data_t)/sizeof(integer_t))
 
 #endif	/* _MACH_HOST_INFO_H_ */
