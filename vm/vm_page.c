@@ -38,6 +38,7 @@
 
 #include <string.h>
 #include <kern/assert.h>
+#include <kern/atomic.h>
 #include <kern/counters.h>
 #include <kern/cpu_number.h>
 #include <kern/debug.h>
@@ -1320,7 +1321,7 @@ restart:
         simple_unlock(&seg->lock);
         vm_object_unlock(object);
         vm_stat.reactivations++;
-        current_task()->reactivations++;
+        atomic_fetch_add(&current_task()->reactivations, 1);
         vm_page_unlock_queues();
         seg = NULL;
         page = NULL;
