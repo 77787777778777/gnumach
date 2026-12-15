@@ -41,6 +41,7 @@
 #include <ipc/ipc_space.h>
 #include <ipc/ipc_types.h>
 #include <kern/assert.h>
+#include <kern/atomic.h>
 #include <kern/debug.h>
 #include <kern/task.h>
 #include <kern/thread.h>
@@ -863,14 +864,19 @@ kern_return_t task_info(
 
 		event_info = (task_events_info_t) task_info_out;
 
+		/* Event counters are updated atomically without
+		 * task_lock held (vm/vm_fault.c, vm/vm_page.c for the
+		 * fault family; ipc/ipc_mqueue.c, kern/ipc_kobject.c
+		 * for messages), so load them atomically to match the
+		 * writers and avoid torn reads. */
 		task_lock(task);
-		event_info->faults = task->faults;
-		event_info->zero_fills = task->zero_fills;
-		event_info->reactivations = task->reactivations;
-		event_info->pageins = task->pageins;
-		event_info->cow_faults = task->cow_faults;
-		event_info->messages_sent = task->messages_sent;
-		event_info->messages_received = task->messages_received;
+		event_info->faults = atomic_load(&task->faults);
+		event_info->zero_fills = atomic_load(&task->zero_fills);
+		event_info->reactivations = atomic_load(&task->reactivations);
+		event_info->pageins = atomic_load(&task->pageins);
+		event_info->cow_faults = atomic_load(&task->cow_faults);
+		event_info->messages_sent = atomic_load(&task->messages_sent);
+		event_info->messages_received = atomic_load(&task->messages_received);
 		task_unlock(task);
 
 		*task_info_count = TASK_EVENTS_INFO_COUNT;

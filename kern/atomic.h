@@ -60,4 +60,9 @@
 #define atomic_fetch_add(ptr, val) \
   __atomic_fetch_add_helper (ptr, val, RELAXED)
 
+/* Atomically load *PTR.  Pairs with atomic_fetch_add writers so
+ * readers never tear or race UB against them. */
+#define atomic_load(ptr) \
+  __atomic_load_n ((ptr), __ATOMIC_RELAXED)
+
 #endif
