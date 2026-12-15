@@ -643,6 +643,7 @@ static void pmap_bootstrap_pae(void)
 	kernel_pmap->user_pdpbase = NULL;
 #endif
 	kernel_pmap->l4base = (pt_entry_t*)phystokv(pmap_grab_page());
+	kernel_pmap->cr3 = _kvtophys(kernel_pmap->l4base);
 	memset(kernel_pmap->l4base, 0, INTEL_PGBYTES);
 #else
 	const int PDPNUM_KERNEL = PDPNUM;
@@ -678,6 +679,7 @@ static void pmap_bootstrap_pae(void)
 #endif /* MACH_PV_PAGETABLES */
 #else	/* x86_64 */
         kernel_pmap->pdpbase = pdp_kernel;
+	kernel_pmap->cr3 = _kvtophys(kernel_pmap->pdpbase);
 #endif	/* x86_64 */
 }
 #endif /* PAE */
@@ -799,6 +801,7 @@ void pmap_bootstrap(void)
 	pmap_bootstrap_pae();
 #else	/* PAE */
 	kernel_pmap->dirbase = kernel_page_dir = (pt_entry_t*)phystokv(pmap_grab_page());
+	kernel_pmap->cr3 = _kvtophys(kernel_pmap->dirbase);
 	{
 		unsigned i;
 		for (i = 0; i < NPDES; i++)
@@ -1475,6 +1478,7 @@ pmap_t pmap_create(vm_size_t size)
 	p->l4base = (pt_entry_t *) kmem_cache_alloc(&l4_cache);
 	if (p->l4base == NULL)
 		panic("pmap_create");
+	p->cr3 = kvtophys((vm_offset_t) p->l4base);
 	memset(p->l4base, 0, INTEL_PGBYTES);
 	WRITE_PTE(&p->l4base[lin2l4num(VM_MIN_KERNEL_ADDRESS)],
 		  pa_to_pte(kvtophys((vm_offset_t) pdp_kernel)) | INTEL_PTE_VALID | INTEL_PTE_WRITE);
@@ -1496,10 +1500,12 @@ pmap_t pmap_create(vm_size_t size)
 							!= KERN_SUCCESS)
 		panic("pmap_create");
 	memset(p->user_l4base, 0, INTEL_PGBYTES);
+	p->user_cr3 = kvtophys((vm_offset_t) p->user_l4base);
 	WRITE_PTE(&p->user_l4base[0], pa_to_pte(kvtophys((vm_offset_t) p->user_pdpbase)) | INTEL_PTE_VALID | INTEL_PTE_WRITE);
 #endif	/* MACH_PV_PAGETABLES */
 #else	/* _x86_64 */
 	p->pdpbase = pdp_kernel;
+	p->cr3 = kvtophys((vm_offset_t) p->pdpbase);
 #endif	/* _x86_64 */
 #ifdef	MACH_PV_PAGETABLES 
 #ifdef __x86_64__
@@ -1512,6 +1518,7 @@ pmap_t pmap_create(vm_size_t size)
 #endif	/* MACH_PV_PAGETABLES */
 #else	/* PAE */
 	p->dirbase = page_dir[0];
+	p->cr3 = kvtophys((vm_offset_t) p->dirbase);
 #endif	/* PAE */
 
 	p->ref_count = 1;
@@ -3378,9 +3385,9 @@ pmap_set_page_dir(void)
 {
 #if PAE
 #ifdef __x86_64__
-	set_cr3((unsigned long)_kvtophys(kernel_pmap->l4base));
+	set_cr3(kernel_pmap->cr3);
 #else
-	set_cr3((unsigned long)_kvtophys(kernel_pmap->pdpbase));
+	set_cr3(kernel_pmap->cr3);
 #endif
 #ifndef	MACH_HYP
 	if (!CPU_HAS_FEATURE(CPU_FEATURE_PAE))
@@ -3388,7 +3395,7 @@ pmap_set_page_dir(void)
 	set_cr4(get_cr4() | CR4_PAE);
 #endif	/* MACH_HYP */
 #else
-	set_cr3((unsigned long)_kvtophys(kernel_page_dir));
+	set_cr3(kernel_pmap->cr3);
 #endif	/* PAE */
 }
 

@@ -229,11 +229,15 @@ struct pmap {
 #ifdef MACH_HYP
 	pt_entry_t	*user_l4base;	/* Userland l4 table */
 	pt_entry_t	*user_pdpbase;	/* Userland l4 table */
+	vm_offset_t	user_cr3;	/* physaddr of user_l4base */
 #endif	/* MACH_HYP */
 #else	/* x86_64 */
 	pt_entry_t	*pdpbase;	/* page directory pointer table */
 #endif	/* x86_64 */
 #endif	/* PAE */
+	vm_offset_t	cr3;	/* physaddr of the root table, set at
+				   creation; avoids a kvtophys walk on
+				   every cross-task switch (set_pmap) */
 	int		ref_count;	/* reference count */
 	decl_simple_lock_data(,lock);
 					/* lock on map */
@@ -259,19 +263,19 @@ extern void pmap_clear_bootstrap_pagetable(pt_entry_t *addr);
 #ifdef MACH_HYP
 #define	set_pmap(pmap)	\
 	MACRO_BEGIN					\
-		set_cr3(kvtophys((vm_offset_t)(pmap)->l4base)); \
+		set_cr3((pmap)->cr3);				\
 		if (pmap->user_l4base) \
-			if (!hyp_set_user_cr3(kvtophys((vm_offset_t)(pmap)->user_l4base))) \
+			if (!hyp_set_user_cr3((pmap)->user_cr3)) \
 				panic("set_user_cr3"); \
 	MACRO_END
 #else	/* MACH_HYP */
-#define	set_pmap(pmap)	set_cr3(kvtophys((vm_offset_t)(pmap)->l4base))
+#define	set_pmap(pmap)	set_cr3((pmap)->cr3)
 #endif	/* MACH_HYP */
 #else	/* x86_64 */
-#define	set_pmap(pmap)	set_cr3(kvtophys((vm_offset_t)(pmap)->pdpbase))
+#define	set_pmap(pmap)	set_cr3((pmap)->cr3)
 #endif	/* x86_64 */
 #else	/* PAE */
-#define	set_pmap(pmap)	set_cr3(kvtophys((vm_offset_t)(pmap)->dirbase))
+#define	set_pmap(pmap)	set_cr3((pmap)->cr3)
 #endif	/* PAE */
 
 typedef struct {
