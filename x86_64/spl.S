@@ -46,6 +46,44 @@ lock	orl	$1,hyp_shared_info+CPU_PENDING_SEL; /* Yes, activate it */ \
 9:
 
 ENTRY(spl0)
+	/*
+	 * Fast path first: the pending-work checks below run on
+	 * nearly every return to spl0 (trap returns, lock releases),
+	 * so test them before touching the stack or interrupts.
+	 * The flags are counters set with incl from clock code and
+	 * only ever tested here as a hint: missing a concurrent set
+	 * just defers the drain to the next spl0/interrupt, and the
+	 * slow path re-checks under cli before acting. When nothing
+	 * is pending, restore IPL and return previous mask directly:
+	 * one CPU_NUMBER, no push/pop, no cli/sti churn when already
+	 * at spl0.
+	 */
+#ifdef LINUX_DEV
+	movl	EXT(bh_active),%eax
+	andl	EXT(bh_mask),%eax	/* any pending unmasked interrupts? */
+	jnz	_spl0_slow
+#endif
+	cmpl	$0,softclkpending	/* softclock pending? */
+	jne	_spl0_slow
+	mb;
+	cli				/* match slow path: IPL update is atomic */
+	CPU_NUMBER(%edx)
+	movl	CX(EXT(curr_ipl),%rdx),%eax	/* previous ipl (return value) */
+	cmpl	$(SPL0),CX(EXT(curr_ipl),%rdx)	/* already at spl0? */
+	je	1f
+	movl	$(SPL0),CX(EXT(curr_ipl),%rdx)	/* set ipl */
+#ifdef MACH_XEN
+	pushq	%rax
+	movl	EXT(int_mask)+SPL0*4,%eax
+					/* get xen mask */
+	XEN_SETMASK()			/* program xen evts */
+	popq	%rax
+#endif
+1:
+	sti				/* enable interrupts */
+	ret
+
+_spl0_slow:
 	mb;
 	CPU_NUMBER(%edx)
 	movl	CX(EXT(curr_ipl),%rdx),%eax	/* save current ipl */
@@ -76,6 +114,8 @@ ENTRY(spl0)
 #endif
 	cli				/* disable interrupts */
 1:
+	/* Recompute CPU number: the drain calls above clobber %edx
+	 * (caller-saved), so the entry value cannot be reused here. */
 	CPU_NUMBER(%edx)
 	cmpl	$(SPL0),CX(EXT(curr_ipl),%rdx)	/* are we at spl0? */
 	je	1f				/* yes, all done */
@@ -166,6 +206,24 @@ splx_cli:
 	cli				/* disable interrupts */
 	testl	%edx,%edx		/* spl0? */
 	jnz	2f			/* no, skip */
+	/*
+	 * Fast path mirroring spl0: test pending work before the
+	 * drain sequence; with nothing pending, fall through to the
+	 * IPL store below (edx already 0) without the drain calls.
+	 * Interrupts are disabled here (interrupt-return context),
+	 * so the hint test cannot race a concurrent setsoftclock
+	 * on this CPU.
+	 */
+#ifdef LINUX_DEV
+	movl	EXT(bh_active),%eax
+	andl	EXT(bh_mask),%eax	/* any pending unmasked interrupts? */
+	jnz	_splx_cli_slow
+#endif
+	cmpl	$0,softclkpending	/* softclock pending? */
+	jne	_splx_cli_slow
+	jmp	2f			/* nothing pending: store ipl 0 below */
+
+_splx_cli_slow:
 #ifdef LINUX_DEV
 	movl	EXT(bh_active),%eax
 					/* get pending mask */
