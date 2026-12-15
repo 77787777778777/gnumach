@@ -295,10 +295,10 @@ extern unsigned int	vm_page_info(
 
 #define PMAP_ENTER(pmap, virtual_address, page, protection, wired) \
 		MACRO_BEGIN					\
-		pmap_enter(					\
+		pmap_enter_page(				\
 			(pmap),					\
 			(virtual_address),			\
-			(page)->phys_addr,			\
+			(page),					\
 			(protection) & ~(page)->page_lock,	\
 			(wired)					\
 		 );						\
@@ -470,6 +470,14 @@ void vm_page_manage(struct vm_page *page);
  * Return the page descriptor for the given physical address.
  */
 struct vm_page * vm_page_lookup_pa(phys_addr_t pa);
+
+/*
+ * Return TRUE if the given page descriptor belongs to a managed
+ * segment. Equivalent to vm_page_lookup_pa(page->phys_addr) != NULL
+ * for real pages; private and fictitious descriptors, whose
+ * phys_addr does not name a managed page, return FALSE.
+ */
+boolean_t vm_page_managed(const struct vm_page *page);
 
 /*
  * Allocate a block of 2^order physical pages.
