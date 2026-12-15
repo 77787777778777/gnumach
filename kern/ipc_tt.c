@@ -730,7 +730,7 @@ mach_reply_port(void)
 	mach_port_name_t name;
 	kern_return_t kr;
 
-	kr = ipc_port_alloc(current_task()->itk_space, &name, &port);
+	kr = ipc_port_alloc_fast(current_task()->itk_space, &name, &port);
 	if (kr == KERN_SUCCESS)
 		ip_unlock(port);
 	else

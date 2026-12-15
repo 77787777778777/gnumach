@@ -248,6 +248,8 @@ kern_return_t	host_info(
 		counters_info->port_dealloc_slow = c_port_dealloc_slow;
 		counters_info->self_copyout_fast = c_self_copyout_fast;
 		counters_info->self_copyout_slow = c_self_copyout_slow;
+		counters_info->port_alloc_fast = c_port_alloc_fast;
+		counters_info->port_alloc_slow = c_port_alloc_slow;
 
 		*count = HOST_COUNTERS_INFO_COUNT;
 		return KERN_SUCCESS;

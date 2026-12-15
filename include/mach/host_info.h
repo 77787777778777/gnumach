@@ -143,6 +143,10 @@ struct host_counters_info {
 	 * mach_thread_self inline copyout hits and fallbacks. */
 	integer_t	self_copyout_fast;
 	integer_t	self_copyout_slow;
+	/* Appended after self slots: mach_port_allocate /
+	 * mach_reply_port inline allocation hits and fallbacks. */
+	integer_t	port_alloc_fast;
+	integer_t	port_alloc_slow;
 };
 
 typedef	struct host_counters_info	host_counters_info_data_t;

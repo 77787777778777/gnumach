@@ -34,6 +34,7 @@
  *	Functions to manipulate IPC ports.
  */
 
+#include <kern/counters.h>
 #include <kern/printf.h>
 #include <kern/atomic.h>
 #include <stdint.h>
@@ -571,6 +572,78 @@ ipc_port_alloc(
 	*namep = name;
 	*portp = port;
 
+	return KERN_SUCCESS;
+}
+
+/*
+ *	Routine:	ipc_port_alloc_fast
+ *	Purpose:
+ *		Inline ipc_port_alloc for the common case: claim a
+ *		free-list entry under the space write lock, allocate the
+ *		port object, mirroring ipc_object_alloc's RECEIVE
+ *		handling exactly.  Falls back to ipc_port_alloc on
+ *		inactive space, empty free list, or allocation failure.
+ *	Conditions:
+ *		Nothing locked.  If successful, the port is returned
+ *		locked.  (The caller doesn't have a reference.)
+ */
+
+kern_return_t
+ipc_port_alloc_fast(
+	ipc_space_t	space,
+	mach_port_name_t	*namep,
+	ipc_port_t	*portp)
+{
+	ipc_port_t port;
+	mach_port_name_t name;
+	ipc_entry_t entry;
+	kern_return_t kr;
+
+	is_write_lock(space);
+	if (!space->is_active) {
+		is_write_unlock(space);
+		counter(c_port_alloc_slow++);
+		return ipc_port_alloc(space, namep, portp);
+	}
+
+	/* Claim the entry before allocating the port so the common
+	 * free-list-empty fallback never churns the slab twice. */
+	kr = ipc_entry_get(space, &name, &entry);
+	if (kr != KERN_SUCCESS) {
+		is_write_unlock(space);
+		counter(c_port_alloc_slow++);
+		return ipc_port_alloc(space, namep, portp);
+	}
+	/* entry is fresh from the free list (type NONE, object NULL,
+	 * still mapped in is_map) under the write lock. */
+
+	port = ip_alloc();
+	if (port == IP_NULL) {
+		entry->ie_object = IO_NULL;
+		ipc_entry_dealloc(space, name, entry);
+		is_write_unlock(space);
+		counter(c_port_alloc_slow++);
+		return ipc_port_alloc(space, namep, portp);
+	}
+	memset(port, 0, sizeof(*port));
+
+	entry->ie_bits |= MACH_PORT_TYPE_RECEIVE;
+	entry->ie_object = (ipc_object_t) port;
+
+	ip_lock_init(port);
+	ip_lock(port);
+
+	ipc_port_init(port, space, name);
+
+	port->ip_references = 1; /* for entry, not caller */
+	port->ip_bits = io_makebits(TRUE, IOT_PORT, 0);
+
+	is_write_unlock(space);
+
+	*namep = name;
+	*portp = port;
+
+	counter(c_port_alloc_fast++);
 	return KERN_SUCCESS;
 }
 

@@ -487,7 +487,7 @@ mach_port_allocate(
 	    case MACH_PORT_RIGHT_RECEIVE: {
 		ipc_port_t port;
 
-		kr = ipc_port_alloc(space, namep, &port);
+		kr = ipc_port_alloc_fast(space, namep, &port);
 		if (kr == KERN_SUCCESS)
 			ip_unlock(port);
 		break;
