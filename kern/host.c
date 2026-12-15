@@ -241,6 +241,8 @@ kern_return_t	host_info(
 			c_vm_fault_page_block_busy_user;
 		counters_info->vm_page_wait_block_user =
 			c_vm_page_wait_block_user;
+		counters_info->pv_eoi_hits = c_pv_eoi_hits;
+		counters_info->pv_eoi_misses = c_pv_eoi_misses;
 
 		*count = HOST_COUNTERS_INFO_COUNT;
 		return KERN_SUCCESS;

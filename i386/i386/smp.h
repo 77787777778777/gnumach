@@ -61,20 +61,16 @@ extern boolean_t pv_spinlock_enabled;
  * fall back to the MMIO EOI whenever the bit is clear. */
 #define KVM_FEATURE_PV_EOI	(1 << 6)	/* CPUID 0x40000001, EAX bit 6 */
 #define KVM_PV_EOI_BIT		0
-extern boolean_t pv_eoi_enabled;
+extern volatile boolean_t pv_eoi_enabled;
 
-/* Record PV EOI support from an already-executed CPUID leaf
- * 0x40000001 EAX result. The caller must have verified the KVM
- * signature at leaf 0x40000000 first: that leaf's bits are only
- * defined under KVM. smp_init() reuses its spinlock leaf read
- * so the leaf executes once per boot. */
-void pv_eoi_detect_eax(uint32_t eax);
-
-/* Detect PV EOI support: verify the KVM signature, then read
- * CPUID leaf 0x40000001. Called from lapic_setup() on UP
- * kernels, where smp_init() never runs. Pure and idempotent:
- * safe to call repeatedly and concurrently. */
-void pv_eoi_detect(void);
+/* Probe all KVM paravirtualization features used here (PV
+ * spinlocks, PV EOI): verify the KVM signature at leaf
+ * 0x40000000, then read leaf 0x40000001 once. Called from
+ * smp_init() (spinlocks must be known before APs start) and
+ * from lapic_setup() on UP kernels, where smp_init() never
+ * runs. Pure and idempotent: safe to call repeatedly and
+ * concurrently from several CPUs. */
+void kvm_detect_features(void);
 
 /* Register this CPU's pv_eoi word with the host. Called once per
  * CPU after APIC setup; a no-op when the feature is absent. */

@@ -45,8 +45,10 @@
 boolean_t pv_spinlock_enabled = FALSE;
 
 /* Set to TRUE if the hypervisor advertises KVM_FEATURE_PV_EOI,
- * meaning paravirtualized EOI is supported.  Detected in smp_init(). */
-boolean_t pv_eoi_enabled = FALSE;
+ * meaning paravirtualized EOI is supported.  Detected in
+ * kvm_detect_features(); read on every lapic_eoi(), hence
+ * volatile so a boot-time write is never cached away. */
+volatile boolean_t pv_eoi_enabled = FALSE;
 
 /* True when the hypervisor is KVM, per the leaf 0x40000000
  * signature ("KVMK" in EBX; full string is KVMKVMKVM\0\0\0).
@@ -65,28 +67,23 @@ kvm_signature_present(void)
     return ebx == KVM_CPUID_SIGNATURE_EBX;
 }
 
-/* Record PV EOI support from an already-executed CPUID leaf
- * 0x40000001 result (EAX bit 6, KVM_FEATURE_PV_EOI). The caller
- * must have verified the KVM signature first (smp_init() does;
- * pv_eoi_detect() does its own check). smp_init() passes the
- * leaf it read for the spinlock feature so the leaf is executed
- * once; lapic_setup() on UP kernels, where smp_init() never
- * runs, calls pv_eoi_detect() instead. Detection is pure
- * (same leaf, same value), so concurrent AP calls racing are
- * harmless: every caller writes the same result. */
+/* Probe all KVM paravirtualization features this layer uses
+ * (PV spinlocks, PV EOI) from one signature check and one
+ * feature-leaf read, recording the result in the pv_*_enabled
+ * globals. Called from smp_init() (spinlocks must be known
+ * before any AP starts) and from lapic_setup() on UP kernels,
+ * where smp_init() never runs. Pure and idempotent: same leaf,
+ * same value, so concurrent AP calls racing are harmless.
+ * Absent signature (bare metal, TCG, other hypervisors) leaves
+ * both features disabled and skips the feature leaf entirely. */
 void
-pv_eoi_detect_eax(uint32_t eax)
-{
-    pv_eoi_enabled = (eax & KVM_FEATURE_PV_EOI) ? TRUE : FALSE;
-}
-
-void
-pv_eoi_detect(void)
+kvm_detect_features(void)
 {
     uint32_t eax, ebx, ecx, edx;
 
     if (!kvm_signature_present())
         {
+            pv_spinlock_enabled = FALSE;
             pv_eoi_enabled = FALSE;
             return;
         }
@@ -94,7 +91,8 @@ pv_eoi_detect(void)
     eax = KVM_CPUID_FEATURES;
     ecx = 0;
     cpuid(eax, ebx, ecx, edx);
-    pv_eoi_detect_eax(eax);
+    pv_spinlock_enabled = (ebx & KVM_FEATURE_PV_UNHALT) ? TRUE : FALSE;
+    pv_eoi_enabled = (eax & KVM_FEATURE_PV_EOI) ? TRUE : FALSE;
 }
 
 /* Register this CPU's pv_eoi word with the hypervisor.
@@ -372,29 +370,11 @@ int smp_startup_cpus(unsigned bsp_apic_id, phys_addr_t start_eip)
  */
 int smp_init(void)
 {
-    uint32_t eax, ebx, ecx, edx;
-
-    /* Detect KVM paravirtualized spinlock and EOI support.
-     * Both features live in CPUID leaf 0x40000001 (EBX bit 7
-     * PV_UNHALT, EAX bit 6 PV_EOI), but that leaf's meanings are
-     * per-hypervisor: gate on the KVM signature at leaf
-     * 0x40000000 first, and skip the feature leaf entirely when
-     * absent (bare metal, other hypervisors, TCG).
-     * Must be called before any AP starts so pv_spinlock_enabled
-     * is set before lock contention between CPUs can occur. */
-    if (kvm_signature_present())
-        {
-            eax = KVM_CPUID_FEATURES;
-            ecx = 0;
-            cpuid(eax, ebx, ecx, edx);
-            pv_spinlock_enabled = (ebx & KVM_FEATURE_PV_UNHALT) ? TRUE : FALSE;
-            pv_eoi_detect_eax(eax);
-        }
-    else
-        {
-            pv_spinlock_enabled = FALSE;
-            pv_eoi_enabled = FALSE;
-        }
+    /* Detect KVM paravirtualized features before any AP starts
+     * so pv_spinlock_enabled is set before lock contention
+     * between CPUs can occur. UP kernels detect from
+     * lapic_setup() instead; see kvm_detect_features(). */
+    kvm_detect_features();
 
     smp_data_init();
 

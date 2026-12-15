@@ -25,6 +25,7 @@
 #include <kern/processor.h>
 #include <i386/percpu.h>
 #include <i386at/idt.h>
+#include <kern/counters.h>
 #include <string.h>
 #include <vm/vm_kern.h>
 #include <kern/printf.h>
@@ -410,10 +411,14 @@ lapic_setup(void)
     cpu_intr_restore(flags);
 
     /* Register PV EOI for this CPU now that its LAPIC is live.
-     * pv_eoi_detect() (a no-op after the first call) covers UP
-     * kernels where smp_init() never runs; pv_eoi_init_cpu() is
-     * itself a no-op without the KVM feature. */
-    pv_eoi_detect();
+     * kvm_detect_features() is pure and idempotent, so calling
+     * it here covers UP kernels (where smp_init() never runs)
+     * as well as re-confirming the result on each AP;
+     * pv_eoi_init_cpu() is a no-op without the KVM feature.
+     * Interrupts arriving between the clear-and-register in
+     * pv_eoi_init_cpu() are safe: the host bit is still 0, so
+     * lapic_eoi() takes the MMIO path until registration. */
+    kvm_detect_features();
     pv_eoi_init_cpu();
 }
 
@@ -434,18 +439,26 @@ lapic_eoi(void)
      * pending, vector not handled by the IOAPIC), so nested
      * interrupts and IOAPIC-bound vectors always take the MMIO
      * path below; no nesting guard is needed on this side. */
-    if (pv_eoi_enabled)
-        {
-            volatile unsigned long *word = percpu_ptr(unsigned long, pv_eoi);
-            unsigned long was_set;
+    {
+        volatile boolean_t eoi_on = pv_eoi_enabled;
 
-            asm volatile("lock btr %2, %1; setc %b0"
-                         : "=q" (was_set), "+m" (*word)
-                         : "n" (KVM_PV_EOI_BIT)
-                         : "cc", "memory");
-            if (was_set)
-                return;
-        }
+        if (eoi_on)
+            {
+                volatile unsigned long *word = percpu_ptr(unsigned long, pv_eoi);
+                unsigned long was_set;
+
+                asm volatile("lock btr %2, %1; setc %b0"
+                             : "=q" (was_set), "+m" (*word)
+                             : "n" (KVM_PV_EOI_BIT)
+                             : "cc", "memory");
+                if (was_set)
+                    {
+                        counter(c_pv_eoi_hits++);
+                        return;
+                    }
+                counter(c_pv_eoi_misses++);
+            }
+    }
 
     lapic->eoi.r = 0;
 }
