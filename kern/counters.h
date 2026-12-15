@@ -102,6 +102,8 @@ extern mach_counter_t c_net_thread_block;
 extern mach_counter_t c_reaper_thread_block;
 extern mach_counter_t c_swapin_thread_block;
 extern mach_counter_t c_action_thread_block;
+extern mach_counter_t c_pv_eoi_hits;
+extern mach_counter_t c_pv_eoi_misses;
 #endif	/* MACH_COUNTERS */
 
 #endif	/* _KERN_COUNTERS_ */

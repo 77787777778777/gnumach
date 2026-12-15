@@ -127,6 +127,11 @@ struct host_counters_info {
 	integer_t	thread_switch_handoff;
 	integer_t	vm_fault_block_user;
 	integer_t	vm_page_wait_block_user;
+	/* Appended at the end so older readers of the first 17
+	 * slots keep working: host_info() validates against its
+	 * own build's count and returns the full current count. */
+	integer_t	pv_eoi_hits;
+	integer_t	pv_eoi_misses;
 };
 
 typedef	struct host_counters_info	host_counters_info_data_t;
