@@ -83,6 +83,18 @@ struct percpu {
      * equal and correctly skips the write. */
     unsigned long	last_fsbase;
     unsigned long	last_gsbase;
+    /* KVM PV EOI word for this CPU (see lapic_eoi() in apic.c).
+     * The host sets bit 0 when it delivers an interrupt while PV
+     * EOI is registered; clearing it acknowledges the interrupt
+     * without an MMIO write (and its VM exit). Registered by
+     * physical address through MSR_KVM_PV_EOI_EN, so the host
+     * touches it directly. Zero-initialized, which is the
+     * disabled state. The host accesses the word as a single
+     * byte and requires at least 4-byte alignment (Linux asserts
+     * this); pin it explicitly so a future field reshuffle
+     * cannot silently break the protocol. Little-endian x86
+     * only: the host's byte is our word's low byte. */
+    volatile unsigned long pv_eoi __attribute__((aligned(8)));
 /*
     struct machine_slot	machine_slot;
     struct mp_desc_table mp_desc_table;
