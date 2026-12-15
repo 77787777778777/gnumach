@@ -79,6 +79,8 @@ typedef struct vm_fault_state {
 	vm_prot_t vmfp_access;
 } vm_fault_state_t;
 
+extern boolean_t	software_reference_bits;
+
 extern void vm_fault_init(void);
 extern void vm_fault_state_release(struct thread *thread);
 extern vm_fault_return_t vm_fault_page(vm_object_t, vm_offset_t, vm_prot_t,

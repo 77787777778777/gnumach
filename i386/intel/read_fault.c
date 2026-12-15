@@ -163,7 +163,15 @@ intel_read_fault(
 	vm_page_lock_queues();
 	if (!m->active && !m->inactive)
 		vm_page_activate(m);
-	m->reference = TRUE;
+	/*
+	 * Software reference tracking is off by default (see
+	 * vm_fault.c): fault-finish inserts only unqueued pages
+	 * and pageout aging uses the hardware reference bit.
+	 * Set the software bit only when tracking is enabled, to
+	 * match vm_fault()'s fault-finish path.
+	 */
+	if (software_reference_bits)
+		m->reference = TRUE;
 	vm_page_unlock_queues();
 
 	vm_map_verify_done(map, &version);
