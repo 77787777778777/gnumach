@@ -34,8 +34,13 @@
  * byte order CPUID delivers EBX.  */
 #define KVM_CPUID_SIGNATURE_EBX	0x4b4d564b
 
-/* The new kvmclock MSR pair, selected by this feature bit.  */
+/* The new kvmclock MSR pair, selected by this feature bit. */
 #define KVM_FEATURE_CLOCKSOURCE2	(1 << 3)
+
+/* Low bit of a KVM PV MSR value: register the address that
+	* follows in the same write. Shared by kvmclock, PV EOI, and
+	* the other MSR_KVM_*_NEW registrations. */
+#define KVM_MSR_ENABLED	1
 
 /* The time info struct is the ABI between host and guest, the host
  * writes it and bumps version odd before and even after, the guest

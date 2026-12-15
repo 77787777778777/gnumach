@@ -22,6 +22,7 @@
 #include <i386/apic.h>
 #include <i386/smp.h>
 #include <i386/msr.h>
+#include <i386/kvmclock.h>
 #include <kern/processor.h>
 #include <i386/percpu.h>
 #include <intel/pmap.h>
@@ -46,25 +47,54 @@ boolean_t pv_spinlock_enabled = FALSE;
 /* Set to TRUE if the hypervisor advertises KVM_FEATURE_PV_EOI,
  * meaning paravirtualized EOI is supported.  Detected in smp_init(). */
 boolean_t pv_eoi_enabled = FALSE;
-static boolean_t pv_eoi_detected = FALSE;
 
-/* Detect PV EOI support from CPUID leaf 0x40000001, EAX bit 6
- * (KVM_FEATURE_PV_EOI). Called from smp_init() on SMP kernels
- * and from lapic_setup() on UP kernels, where smp_init() never
- * runs; the guard makes repeat calls harmless. */
+/* True when the hypervisor is KVM, per the leaf 0x40000000
+ * signature ("KVMK" in EBX; full string is KVMKVMKVM\0\0\0).
+ * Every KVM feature probe must gate on this first: leaf
+ * 0x40000001 bit meanings are per-hypervisor, and on bare
+ * metal the leaf may return anything. kvmclock checks the
+ * same signature the same way. */
+static boolean_t
+kvm_signature_present(void)
+{
+    uint32_t eax, ebx, ecx, edx;
+
+    eax = KVM_CPUID_SIGNATURE;
+    ecx = 0;
+    cpuid(eax, ebx, ecx, edx);
+    return ebx == KVM_CPUID_SIGNATURE_EBX;
+}
+
+/* Record PV EOI support from an already-executed CPUID leaf
+ * 0x40000001 result (EAX bit 6, KVM_FEATURE_PV_EOI). The caller
+ * must have verified the KVM signature first (smp_init() does;
+ * pv_eoi_detect() does its own check). smp_init() passes the
+ * leaf it read for the spinlock feature so the leaf is executed
+ * once; lapic_setup() on UP kernels, where smp_init() never
+ * runs, calls pv_eoi_detect() instead. Detection is pure
+ * (same leaf, same value), so concurrent AP calls racing are
+ * harmless: every caller writes the same result. */
+void
+pv_eoi_detect_eax(uint32_t eax)
+{
+    pv_eoi_enabled = (eax & KVM_FEATURE_PV_EOI) ? TRUE : FALSE;
+}
+
 void
 pv_eoi_detect(void)
 {
     uint32_t eax, ebx, ecx, edx;
 
-    if (pv_eoi_detected)
-        return;
-    pv_eoi_detected = TRUE;
+    if (!kvm_signature_present())
+        {
+            pv_eoi_enabled = FALSE;
+            return;
+        }
 
-    eax = 0x40000001;
+    eax = KVM_CPUID_FEATURES;
     ecx = 0;
     cpuid(eax, ebx, ecx, edx);
-    pv_eoi_enabled = (eax & KVM_FEATURE_PV_EOI) ? TRUE : FALSE;
+    pv_eoi_detect_eax(eax);
 }
 
 /* Register this CPU's pv_eoi word with the hypervisor.
@@ -92,7 +122,7 @@ pv_eoi_init_cpu(void)
      * kernel pmap walk in kvtophys() is safe on UP; kvmclock
      * registers its struct the same way. */
     wrmsr(MSR_KVM_PV_EOI_EN,
-          (uint64_t)_kvtophys((vm_offset_t)word) | 1 /* KVM_MSR_ENABLED */);
+          (uint64_t)_kvtophys((vm_offset_t)word) | KVM_MSR_ENABLED);
 }
 
 /*
@@ -344,16 +374,27 @@ int smp_init(void)
 {
     uint32_t eax, ebx, ecx, edx;
 
-    /* Detect KVM paravirtualized spinlock and EOI support:
-     * CPUID leaf 0x40000001, EBX bit 7 (KVM_FEATURE_PV_UNHALT)
-     * and EAX bit 6 (KVM_FEATURE_PV_EOI).
+    /* Detect KVM paravirtualized spinlock and EOI support.
+     * Both features live in CPUID leaf 0x40000001 (EBX bit 7
+     * PV_UNHALT, EAX bit 6 PV_EOI), but that leaf's meanings are
+     * per-hypervisor: gate on the KVM signature at leaf
+     * 0x40000000 first, and skip the feature leaf entirely when
+     * absent (bare metal, other hypervisors, TCG).
      * Must be called before any AP starts so pv_spinlock_enabled
      * is set before lock contention between CPUs can occur. */
-    eax = 0x40000001;
-    ecx = 0;
-    cpuid(eax, ebx, ecx, edx);
-    pv_spinlock_enabled = (ebx & KVM_FEATURE_PV_UNHALT) ? TRUE : FALSE;
-    pv_eoi_detect();
+    if (kvm_signature_present())
+        {
+            eax = KVM_CPUID_FEATURES;
+            ecx = 0;
+            cpuid(eax, ebx, ecx, edx);
+            pv_spinlock_enabled = (ebx & KVM_FEATURE_PV_UNHALT) ? TRUE : FALSE;
+            pv_eoi_detect_eax(eax);
+        }
+    else
+        {
+            pv_spinlock_enabled = FALSE;
+            pv_eoi_enabled = FALSE;
+        }
 
     smp_data_init();
 

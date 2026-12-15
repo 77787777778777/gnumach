@@ -30,8 +30,6 @@
 #include <i386/spl.h>
 #include <i386/vm_param.h>
 
-#define KVM_MSR_ENABLED	1
-
 /* Cache line aligned so the host never shares the line with anything
  * else the kernel writes.  Volatile because the host writes it
  * asynchronously to guest execution.  */

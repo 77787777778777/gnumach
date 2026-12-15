@@ -21,6 +21,8 @@
 #ifndef _SMP_H_
 #define _SMP_H_
 
+#include <stdint.h>
+
 #include <mach/boolean.h>
 #include <mach/machine/vm_types.h>
 
@@ -61,9 +63,17 @@ extern boolean_t pv_spinlock_enabled;
 #define KVM_PV_EOI_BIT		0
 extern boolean_t pv_eoi_enabled;
 
-/* Detect PV EOI support from CPUID leaf 0x40000001. Called from
- * smp_init() on SMP kernels and from lapic_setup() on UP kernels
- * (where smp_init() never runs). Safe to call more than once. */
+/* Record PV EOI support from an already-executed CPUID leaf
+ * 0x40000001 EAX result. The caller must have verified the KVM
+ * signature at leaf 0x40000000 first: that leaf's bits are only
+ * defined under KVM. smp_init() reuses its spinlock leaf read
+ * so the leaf executes once per boot. */
+void pv_eoi_detect_eax(uint32_t eax);
+
+/* Detect PV EOI support: verify the KVM signature, then read
+ * CPUID leaf 0x40000001. Called from lapic_setup() on UP
+ * kernels, where smp_init() never runs. Pure and idempotent:
+ * safe to call repeatedly and concurrently. */
 void pv_eoi_detect(void);
 
 /* Register this CPU's pv_eoi word with the host. Called once per
