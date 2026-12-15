@@ -240,9 +240,79 @@ typedef struct lock	*lock_t;
 
 extern void		lock_init(lock_t, boolean_t);
 extern void		lock_sleepable(lock_t, boolean_t);
+#if	(NCPUS == 1) && !MACH_LDEBUG
+extern void		_lock_write_slow(lock_t);
+extern void		_lock_read_slow(lock_t);
+extern void		_lock_done_slow(lock_t);
+#else	/* (NCPUS == 1) && !MACH_LDEBUG */
 extern void		lock_write(lock_t);
 extern void		lock_read(lock_t);
 extern void		lock_done(lock_t);
+#endif	/* (NCPUS == 1) && !MACH_LDEBUG */
+#if	(NCPUS == 1) && !MACH_LDEBUG
+/*
+ *	Uncontended fast paths for the UP build, where the interlock is
+ *	compiled out (MACH_SLOCKS is 0) and lock_read/lock_write/lock_done
+ *	are otherwise three out-of-line calls.  The inline form handles
+ *	only the quiescent case (no writer, no upgrader, no waiters, no
+ *	recursion); anything else falls back to the out-of-line function,
+ *	which owns the sleep/recursion logic.  Space locks never go
+ *	recursive, but vm_map locks do (vm_map_lock_set_recursive in
+ *	vm/vm_map.c, vm/vm_fault.c), so the recursion_depth check is
+ *	load-bearing, not defence in depth.
+ *
+ *	lock_done_fast must only be used when the matching acquire went
+ *	through the fast path; it mirrors lock_done's reader/writer
+ *	bookkeeping without the interlock.
+ */
+static inline boolean_t
+lock_read_fast(lock_t l)
+{
+	if (!l->want_write && !l->want_upgrade && !l->waiting &&
+	    l->recursion_depth == 0) {
+		l->read_count++;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static inline boolean_t
+lock_write_fast(lock_t l)
+{
+	if (!l->want_write && !l->want_upgrade && !l->waiting &&
+	    l->read_count == 0 && l->recursion_depth == 0) {
+		l->want_write = TRUE;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static inline boolean_t
+lock_done_fast(lock_t l)
+{
+	if (l->waiting || l->recursion_depth != 0)
+		return FALSE;
+	if (l->read_count != 0) {
+		l->read_count--;
+		return TRUE;
+	}
+	if (l->want_upgrade) {
+		l->want_upgrade = FALSE;
+		return TRUE;
+	}
+	if (l->want_write) {
+		l->want_write = FALSE;
+		return TRUE;
+	}
+	/* Nothing held: caller error if reached via lock_done_fast on a
+	 * contended lock; signal fallback so lock_done reports it. */
+	return FALSE;
+}
+
+#define lock_read(l)		(lock_read_fast(l) ? (void)0 : _lock_read_slow(l))
+#define lock_write(l)		(lock_write_fast(l) ? (void)0 : _lock_write_slow(l))
+#define lock_done(l)		(lock_done_fast(l) ? (void)0 : _lock_done_slow(l))
+#endif	/* (NCPUS == 1) && !MACH_LDEBUG */
 extern boolean_t	lock_read_to_write(lock_t);
 extern void		lock_write_to_read(lock_t);
 extern boolean_t	lock_try_write(lock_t);

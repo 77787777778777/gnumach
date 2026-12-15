@@ -268,7 +268,11 @@ void lock_sleepable(
  *	for the lock.  These work on uniprocessor systems.
  */
 
+#if	(NCPUS == 1) && !MACH_LDEBUG
+void _lock_write_slow(
+#else	/* (NCPUS == 1) && !MACH_LDEBUG */
 void lock_write(
+#endif	/* (NCPUS == 1) && !MACH_LDEBUG */
 	lock_t	l)
 {
 	int	i;
@@ -329,7 +333,11 @@ void lock_write(
 	simple_unlock(&l->interlock);
 }
 
+#if	(NCPUS == 1) && !MACH_LDEBUG
+void _lock_done_slow(
+#else	/* (NCPUS == 1) && !MACH_LDEBUG */
 void lock_done(
+#endif	/* (NCPUS == 1) && !MACH_LDEBUG */
 	lock_t	l)
 {
 	simple_lock(&l->interlock);
@@ -370,7 +378,11 @@ void lock_done(
 	simple_unlock(&l->interlock);
 }
 
+#if	(NCPUS == 1) && !MACH_LDEBUG
+void _lock_read_slow(
+#else	/* (NCPUS == 1) && !MACH_LDEBUG */
 void lock_read(
+#endif	/* (NCPUS == 1) && !MACH_LDEBUG */
 	lock_t	l)
 {
 	int	i;
