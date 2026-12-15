@@ -71,7 +71,8 @@
 #endif
 
 
-ipc_kmsg_t ipc_kmsg_cache[NCPUS];
+ipc_kmsg_t ipc_kmsg_cache[NCPUS][IKM_CACHE_SLOTS];
+unsigned int ipc_kmsg_cache_count[NCPUS];
 
 /*
  *	Routine:	ipc_kmsg_enqueue
@@ -196,7 +197,7 @@ ipc_kmsg_destroy(
 		while ((kmsg = ipc_kmsg_queue_first(queue)) != IKM_NULL) {
 			ipc_kmsg_clean(kmsg);
 			ipc_kmsg_rmqueue(queue, kmsg);
-			ikm_free(kmsg);
+			ikm_cache_free(kmsg);
 		}
 	}
 }
@@ -510,7 +511,7 @@ ipc_kmsg_get(
 	}
 
 	if (copyinmsg(msg, &kmsg->ikm_header, size, kmsg->ikm_size)) {
-		ikm_free(kmsg);
+		ikm_cache_free(kmsg);
 		return MACH_SEND_INVALID_DATA;
 	}
 
@@ -610,7 +611,7 @@ ipc_kmsg_put_to_kernel(
 
 	memcpy(msg, &kmsg->ikm_header, size);
 
-	ikm_free(kmsg);
+	ikm_cache_free(kmsg);
 }
 
 /*

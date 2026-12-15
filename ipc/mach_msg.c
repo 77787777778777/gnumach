@@ -113,7 +113,7 @@ mach_msg_send(
 	} else
 		mr = ipc_kmsg_copyin(kmsg, space, map, MACH_PORT_NULL);
 	if (mr != MACH_MSG_SUCCESS) {
-		ikm_free(kmsg);
+		ikm_cache_free(kmsg);
 		return mr;
 	}
 
@@ -461,7 +461,7 @@ mach_msg_trap(
 
 		if (copyinmsg(msg, &kmsg->ikm_header,
 			      send_size, kmsg->ikm_size)) {
-			ikm_free(kmsg);
+			ikm_cache_free(kmsg);
 			goto slow_get;
 		}
 
@@ -1236,7 +1236,7 @@ mach_msg_trap(
 		mr = ipc_kmsg_copyin(kmsg, space, current_map(),
 				     MACH_PORT_NULL);
 		if (mr != MACH_MSG_SUCCESS) {
-			ikm_free(kmsg);
+			ikm_cache_free(kmsg);
 			thread_syscall_return(mr);
 			/*NOTREACHED*/
 		}
@@ -1506,7 +1506,7 @@ mach_msg_trap(
 
 		mr = ipc_kmsg_copyin(kmsg, space, map, MACH_PORT_NULL);
 		if (mr != MACH_MSG_SUCCESS) {
-			ikm_free(kmsg);
+			ikm_cache_free(kmsg);
 			return mr;
 		}
 
