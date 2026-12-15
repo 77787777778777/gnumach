@@ -243,6 +243,7 @@ kern_return_t	host_info(
 			c_vm_page_wait_block_user;
 		counters_info->pv_eoi_hits = c_pv_eoi_hits;
 		counters_info->pv_eoi_misses = c_pv_eoi_misses;
+		counters_info->invoke_state_wakeups = c_invoke_state_wakeups;
 
 		*count = HOST_COUNTERS_INFO_COUNT;
 		return KERN_SUCCESS;
