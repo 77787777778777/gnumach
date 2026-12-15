@@ -61,31 +61,59 @@
 
 
 
-/*
- *	State needed by vm_fault_continue.
- *	This is a little hefty to drop directly
- *	into the thread structure.
- */
-typedef struct vm_fault_state {
-	struct vm_map *vmf_map;
-	vm_offset_t vmf_vaddr;
-	vm_prot_t vmf_fault_type;
-	boolean_t vmf_change_wiring;
-	vm_fault_continuation_t vmf_continuation;
-	vm_map_version_t vmf_version;
-	boolean_t vmf_wired;
-	struct vm_object *vmf_object;
-	vm_offset_t vmf_offset;
-	vm_prot_t vmf_prot;
-
-	boolean_t vmfp_backoff;
-	struct vm_object *vmfp_object;
-	vm_offset_t vmfp_offset;
-	struct vm_page *vmfp_first_m;
-	vm_prot_t vmfp_access;
-} vm_fault_state_t;
-
 struct kmem_cache	vm_fault_state_cache;
+
+/*
+ *	Fault continuation state is allocated lazily, on the first
+ *	need to save resume state.  The overwhelming majority of faults
+ *	complete without blocking, so an unconditional up-front allocation
+ *	(as vm_fault used to do) wastes a kmem cache alloc/free pair on
+ *	every user fault.  The state hangs off current_thread()->
+ *	fault_state, a dedicated slot that is NULL in the thread template
+ *	and owned solely by the fault code; it must not reuse ith_other
+ *	(saved.other), which the kernel_thread startup arg and the
+ *	bootstrap info pointer also occupy across faults.
+ */
+static vm_fault_state_t *
+vm_fault_state_get(void)
+{
+	vm_fault_state_t *state = current_thread()->fault_state;
+
+	if (state == NULL) {
+		state = (vm_fault_state_t *)
+			kmem_cache_alloc(&vm_fault_state_cache);
+		if (state != NULL)
+			current_thread()->fault_state = state;
+	}
+	return(state);
+}
+
+static void
+vm_fault_state_put(void)
+{
+	vm_fault_state_t *state = current_thread()->fault_state;
+
+	if (state != NULL)
+		kmem_cache_free(&vm_fault_state_cache, (vm_offset_t) state);
+	current_thread()->fault_state = NULL;
+}
+
+/*
+ *	Free any fault state left behind by an abandoned fault (thread
+ *	abort/terminate while blocked with a continuation).  Called from
+ *	thread_deallocate, the one place the thread struct is about to
+ *	return to the slab; without it the block would leak and be
+ *	silently reused by the next fault on this thread.
+ */
+void
+vm_fault_state_release(thread_t thread)
+{
+	if (thread->fault_state != NULL) {
+		kmem_cache_free(&vm_fault_state_cache,
+				(vm_offset_t) thread->fault_state);
+		thread->fault_state = NULL;
+	}
+}
 
 int		vm_object_absent_max = 50;
 
@@ -234,8 +262,9 @@ vm_fault_return_t vm_fault_page(
 
 	if (resume) {
 		vm_fault_state_t *state =
-			(vm_fault_state_t *) current_thread()->ith_other;
+			current_thread()->fault_state;
 
+		assert(state != NULL);
 		if (state->vmfp_backoff)
 			goto after_block_and_backoff;
 
@@ -350,9 +379,24 @@ vm_fault_return_t vm_fault_page(
 
 				PAGE_ASSERT_WAIT(m, interruptible);
 				vm_object_unlock(object);
-				if (continuation != thread_no_continuation) {
+				/*
+				 *	Allocate resume state unlocked, before
+				 *	deciding how to block.  On failure we
+				 *	are about to wait for a page anyway, so
+				 *	block the plain way without a continuation:
+				 *	cleanup and retry still work, and no resume
+				 *	is attempted without saved state.  Asserting
+				 *	here would compile out under MACH_ASSERT=0
+				 *	and fall through to a NULL deref.
+				 */
+				if (continuation != thread_no_continuation &&
+				    current_thread()->fault_state == NULL)
+					(void) vm_fault_state_get();
+
+				if (continuation != thread_no_continuation &&
+				    current_thread()->fault_state != NULL) {
 					vm_fault_state_t *state =
-						(vm_fault_state_t *) current_thread()->ith_other;
+						current_thread()->fault_state;
 
 					/*
 					 *	Save variables in case
@@ -1083,11 +1127,28 @@ vm_fault_return_t vm_fault_page(
 	return(VM_FAULT_SUCCESS);
 
     block_and_backoff:
+	/*
+	 *	Allocate resume state before vm_fault_cleanup drops the
+	 *	object lock: kmem_cache_alloc can block in slab grow, and
+	 *	the backoff gotos arrive here holding the object lock.  The
+	 *	busy-wait site already allocates unlocked; this keeps the
+	 *	lazy alloc out of every locked section.  On failure the
+	 *	fault was going to sleep for a page anyway, so retrying
+	 *	without a continuation is the honest degradation: cleanup
+	 *	below still runs, and the thread blocks the plain way.
+	 *	No state is saved, so resume must not be attempted; hence
+	 *	the arm is taken only when get() succeeded.
+	 */
+	if (continuation != thread_no_continuation &&
+	    current_thread()->fault_state == NULL)
+		(void) vm_fault_state_get();
+
 	vm_fault_cleanup(object, first_m);
 
-	if (continuation != thread_no_continuation) {
+	if (continuation != thread_no_continuation &&
+	    current_thread()->fault_state != NULL) {
 		vm_fault_state_t *state =
-			(vm_fault_state_t *) current_thread()->ith_other;
+			current_thread()->fault_state;
 
 		/*
 		 *	Save variables in case we must restart.
@@ -1128,16 +1189,17 @@ vm_fault_return_t vm_fault_page(
  *
  *		vm_fault and vm_fault_page save mucho state
  *		in the moral equivalent of a closure.  The state
- *		structure is allocated when first entering vm_fault
- *		and deallocated when leaving vm_fault.
+ *		structure is allocated lazily, when the fault first
+ *		blocks, and deallocated when leaving vm_fault.
  */
 
 static void
 vm_fault_continue(void)
 {
 	vm_fault_state_t *state =
-		(vm_fault_state_t *) current_thread()->ith_other;
+		current_thread()->fault_state;
 
+	assert(state != NULL);
 	(void) vm_fault(state->vmf_map,
 			state->vmf_vaddr,
 			state->vmf_fault_type,
@@ -1168,7 +1230,9 @@ kern_return_t vm_fault(
 
 	if (resume) {
 		vm_fault_state_t *state =
-			(vm_fault_state_t *) current_thread()->ith_other;
+			current_thread()->fault_state;
+
+		assert(state != NULL);
 
 		/*
 		 *	Retrieve cached variables and
@@ -1188,25 +1252,6 @@ kern_return_t vm_fault(
 				&prot, &result_page, &top_page,
 				TRUE, vm_fault_continue);
 		goto after_vm_fault_page;
-	}
-
-	if (continuation != vm_fault_no_continuation) {
-		/*
-		 *	We will probably need to save state.
-		 */
-
-		char *	state;
-
-		/*
-		 * if this assignment stmt is written as
-		 * 'active_threads[cpu_number()] = kmem_cache_alloc()',
-		 * cpu_number may be evaluated before kmem_cache_alloc;
-		 * if kmem_cache_alloc blocks, cpu_number will be wrong
-		 */
-
-		state = (char *) kmem_cache_alloc(&vm_fault_state_cache);
-		current_thread()->ith_other = state;
-
 	}
 
     RetryFault: ;
@@ -1244,7 +1289,21 @@ kern_return_t vm_fault(
 
 	if (continuation != vm_fault_no_continuation) {
 		vm_fault_state_t *state =
-			(vm_fault_state_t *) current_thread()->ith_other;
+			vm_fault_state_get();
+
+		/*
+		 *	Allocation failure means genuine memory
+		 *	exhaustion; fail the fault instead of
+		 *	dereferencing NULL.  The object reference and
+		 *	paging reference taken above must be dropped
+		 *	to match the failure exits below.
+		 */
+		if (state == NULL) {
+			vm_object_paging_end(object);
+			vm_object_deallocate(object);
+			kr = VM_FAULT_MEMORY_SHORTAGE;
+			goto done;
+		}
 
 		/*
 		 *	Save variables, in case vm_fault_page discards
@@ -1298,7 +1357,19 @@ kern_return_t vm_fault(
 		case VM_FAULT_MEMORY_SHORTAGE:
 			if (continuation != vm_fault_no_continuation) {
 				vm_fault_state_t *state =
-					(vm_fault_state_t *) current_thread()->ith_other;
+					vm_fault_state_get();
+
+				/*
+				 *	No state, no wait: fail the
+				 *	fault rather than dereference
+				 *	NULL.  done: releases nothing
+				 *	here, the object reference was
+				 *	already dropped above.
+				 */
+				if (state == NULL) {
+					kr = KERN_MEMORY_ERROR;
+					goto done;
+				}
 
 				/*
 				 *	Save variables in case VM_PAGE_WAIT
@@ -1480,10 +1551,7 @@ kern_return_t vm_fault(
 
     done:
 	if (continuation != vm_fault_no_continuation) {
-		vm_fault_state_t *state =
-			(vm_fault_state_t *) current_thread()->ith_other;
-
-		kmem_cache_free(&vm_fault_state_cache, (vm_offset_t) state);
+		vm_fault_state_put();
 		(*continuation)(kr);
 		/*NOTREACHED*/
 	}

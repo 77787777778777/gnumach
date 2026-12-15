@@ -52,7 +52,35 @@ typedef	kern_return_t	vm_fault_return_t;
 typedef void (*vm_fault_continuation_t)(kern_return_t);
 #define vm_fault_no_continuation ((vm_fault_continuation_t)0)
 
+/*
+ *	State needed by vm_fault_continue to resume a fault whose kernel
+ *	stack was discarded while blocked.  Allocated lazily (see
+ *	vm/vm_fault.c) and hung off the current thread via a struct-tag
+ *	pointer in kern/thread.h (forward declared there, defined here,
+ *	to avoid an include cycle).  The struct is only ever touched by
+ *	vm_fault.c.
+ */
+typedef struct vm_fault_state {
+	struct vm_map *vmf_map;
+	vm_offset_t vmf_vaddr;
+	vm_prot_t vmf_fault_type;
+	boolean_t vmf_change_wiring;
+	vm_fault_continuation_t vmf_continuation;
+	vm_map_version_t vmf_version;
+	boolean_t vmf_wired;
+	struct vm_object *vmf_object;
+	vm_offset_t vmf_offset;
+	vm_prot_t vmf_prot;
+
+	boolean_t vmfp_backoff;
+	struct vm_object *vmfp_object;
+	vm_offset_t vmfp_offset;
+	struct vm_page *vmfp_first_m;
+	vm_prot_t vmfp_access;
+} vm_fault_state_t;
+
 extern void vm_fault_init(void);
+extern void vm_fault_state_release(struct thread *thread);
 extern vm_fault_return_t vm_fault_page(vm_object_t, vm_offset_t, vm_prot_t,
 				       boolean_t, boolean_t, vm_prot_t *,
 				       vm_page_t *, vm_page_t *, boolean_t,

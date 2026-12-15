@@ -200,6 +200,16 @@ struct thread {
 		void *other;		/* catch-all for other state */
 	} saved;
 
+	/*
+	 *	Lazily allocated vm_fault resume state (vm/vm_fault.c),
+	 *	NULL when the current fault has saved nothing.  Kept out
+	 *	of the saved union above on purpose: saved.other is shared
+	 *	by the kernel_thread startup arg and the bootstrap info
+	 *	pointer, which are live across faults on those threads.
+	 *	Zero in the thread template, so NULL means "not allocated".
+	 */
+	struct vm_fault_state *fault_state;
+
 	/* Timing data structures */
 	timer_data_t	user_timer;	/* user mode timer */
 	timer_data_t	system_timer;	/* system mode timer */
