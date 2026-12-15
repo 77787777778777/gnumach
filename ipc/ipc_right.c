@@ -63,30 +63,58 @@
  *		KERN_INVALID_NAME	Name doesn't exist in space.
  */
 
+static kern_return_t
+ipc_right_lookup_common(
+	ipc_space_t		space,
+	mach_port_name_t	name,
+	ipc_entry_t		*entryp,
+	boolean_t		write_lock)
+{
+	ipc_entry_t entry;
+
+	assert(space != IS_NULL);
+
+	if (write_lock)
+		is_write_lock(space);
+	else
+		is_read_lock(space);
+
+	if (!space->is_active) {
+		if (write_lock)
+			is_write_unlock(space);
+		else
+			is_read_unlock(space);
+		return KERN_INVALID_TASK;
+	}
+
+	if ((entry = ipc_entry_lookup(space, name)) == IE_NULL) {
+		if (write_lock)
+			is_write_unlock(space);
+		else
+			is_read_unlock(space);
+		return KERN_INVALID_NAME;
+	}
+
+	*entryp = entry;
+	return KERN_SUCCESS;
+}
+
 kern_return_t
 ipc_right_lookup_write(
 	ipc_space_t		space,
 	mach_port_name_t	name,
 	ipc_entry_t		*entryp)
 {
-	ipc_entry_t entry;
+	return ipc_right_lookup_common(space, name, entryp, TRUE);
+}
 
-	assert(space != IS_NULL);
-
-	is_write_lock(space);
-
-	if (!space->is_active) {
-		is_write_unlock(space);
-		return KERN_INVALID_TASK;
-	}
-
-	if ((entry = ipc_entry_lookup(space, name)) == IE_NULL) {
-		is_write_unlock(space);
-		return KERN_INVALID_NAME;
-	}
-
-	*entryp = entry;
-	return KERN_SUCCESS;
+kern_return_t
+ipc_right_lookup_read(
+	ipc_space_t		space,
+	mach_port_name_t	name,
+	ipc_entry_t		*entryp)
+{
+	return ipc_right_lookup_common(space, name, entryp, FALSE);
 }
 
 /*
@@ -1318,7 +1346,9 @@ ipc_right_copyin_check(
  *		should deallocate the entry if its type
  *		is MACH_PORT_TYPE_NONE.
  *	Conditions:
- *		The space is write-locked and active.
+ *		The space is locked and active.  Write-locked except
+ *		for MAKE_SEND/MAKE_SEND_ONCE under the read lock, which
+ *		never mutate the entry (only port counters under ip_lock).
  *	Returns:
  *		KERN_SUCCESS		Acquired an object, possibly IO_DEAD.
  *		KERN_INVALID_RIGHT	Name doesn't denote correct right.

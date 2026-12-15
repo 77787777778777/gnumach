@@ -41,10 +41,11 @@
 #include <ipc/ipc_entry.h>
 #include <ipc/ipc_port.h>
 
-#define	ipc_right_lookup_read	ipc_right_lookup_write
-
 extern kern_return_t
 ipc_right_lookup_write(ipc_space_t, mach_port_name_t, ipc_entry_t *);
+
+extern kern_return_t
+ipc_right_lookup_read(ipc_space_t, mach_port_name_t, ipc_entry_t *);
 
 extern boolean_t
 ipc_right_reverse(ipc_space_t, ipc_object_t,

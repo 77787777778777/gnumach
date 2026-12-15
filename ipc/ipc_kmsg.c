@@ -1473,29 +1473,78 @@ ipc_kmsg_copyin_body(
 					ipc_object_copyin_type(name);
 			ipc_object_t *objects = (ipc_object_t *) data;
 			mach_msg_type_number_t i;
+			/* MAKE_SEND/MAKE_SEND_ONCE never mutate the entry
+			 * (read lock); COPY_SEND mutates only on dead-port
+			 * fixup (write lock).  Both batch under one lock
+			 * per descriptor and never return a soright.
+			 * MOVE_* types keep per-element locking. */
+			boolean_t readable = ipc_object_copyin_readable(name);
+			boolean_t batch = readable ||
+				(name == MACH_MSG_TYPE_COPY_SEND);
+			/* Batch lock helpers: readable selects lock mode. */
+#define	BATCH_LOCK() do { \
+				if (readable) is_read_lock(space); \
+				else is_write_lock(space); \
+			} while (0)
+#define	BATCH_UNLOCK() do { \
+				if (readable) is_read_unlock(space); \
+				else is_write_unlock(space); \
+			} while (0)
 
 			if (longform)
 				type->msgtl_name = newname;
 			else
 				((mach_msg_type_t*)type)->msgt_name = newname;
 
+			/* Batch types (MAKE_*, COPY_SEND) map to PORT_SEND/
+			 * PORT_SEND_ONCE, never PORT_RECEIVE, so the
+			 * circularity check below is dead for them and the
+			 * lock stays held across the descriptor.  Only
+			 * MOVE_RECEIVE (non-batch) ever reaches it, with
+			 * nothing locked, as before. */
+			if (batch) {
+				BATCH_LOCK();
+				if (!space->is_active) {
+					BATCH_UNLOCK();
+					ipc_kmsg_clean_partial(kmsg, taddr,
+							       TRUE, 0);
+					return MACH_SEND_INVALID_RIGHT;
+				}
+			}
+
 			for (i = 0; i < number; i++) {
 				mach_port_name_t port = ((mach_port_t*)data)[i];
 				ipc_object_t object;
+				ipc_port_t soright = IP_NULL;
 
 				if (!MACH_PORT_NAME_VALID(port)) {
 					objects[i] = (ipc_object_t)invalid_name_to_port(port);
 					continue;
 				}
 
-				kr = ipc_object_copyin(space, port,
-						       name, &object);
+				if (batch)
+					kr = ipc_object_copyin_assume_locked(
+						space, port, name, &object, &soright);
+				else
+					kr = ipc_object_copyin(space, port,
+							       name, &object);
+
 				if (kr != KERN_SUCCESS) {
+					if (batch)
+						BATCH_UNLOCK();
+					/* Batch types never produce a
+					 * soright (ipc_right_copyin sets
+					 * IP_NULL for MAKE_SEND and
+					 * COPY_SEND); pin that so a future
+					 * type added to the batch cannot
+					 * silently drop a port-deleted
+					 * notification. */
+					assert(soright == IP_NULL);
 					ipc_kmsg_clean_partial(kmsg, taddr,
 							       TRUE, i);
 					return MACH_SEND_INVALID_RIGHT;
 				}
-
+				assert(soright == IP_NULL || !batch);
 				if ((newname == MACH_MSG_TYPE_PORT_RECEIVE) &&
 				    ipc_port_check_circularity(
 							(ipc_port_t) object,
@@ -1506,6 +1555,11 @@ ipc_kmsg_copyin_body(
 				objects[i] = object;
 			}
 
+			if (batch)
+				BATCH_UNLOCK();
+
+#undef	BATCH_LOCK
+#undef	BATCH_UNLOCK
 			complex = TRUE;
 		}
 		saddr = mach_msg_kernel_align(saddr);
@@ -2259,8 +2313,103 @@ ipc_kmsg_copyout_header(
  *			(Name is MACH_PORT_NULL.)
  */
 
+/* Quick send-rights copyout under the held write lock: succeeds
+ * only for a live port the receiver already has a send entry for.
+ * Returns TRUE on success (right consumed). */
+static boolean_t
+ipc_kmsg_copyout_fast(ipc_space_t space, ipc_object_t object,
+		      mach_port_name_t *namep)
+{
+	ipc_port_t port = (ipc_port_t) object;
+	ipc_entry_t entry;
+	ipc_entry_bits_t bits;
+
+	ip_lock(port);
+	if (!ip_active(port) ||
+	    (entry = ipc_reverse_lookup(space,
+	                                (ipc_object_t) port)) == NULL) {
+		ip_unlock(port);
+		return FALSE;
+	}
+	*namep = entry->ie_name;
+	assert(port->ip_srights > 1);
+	port->ip_srights--;
+	ip_release(port);
+	ip_unlock(port);
+
+	assert(entry->ie_bits & MACH_PORT_TYPE_SEND);
+	assert(IE_BITS_UREFS(entry->ie_bits) > 0);
+	assert(IE_BITS_UREFS(entry->ie_bits) < MACH_PORT_UREFS_MAX);
+	bits = entry->ie_bits + 1;
+	if (IE_BITS_UREFS(bits) < MACH_PORT_UREFS_MAX)
+		entry->ie_bits = bits;
+	return TRUE;
+}
+
 mach_msg_return_t
 ipc_kmsg_copyout_object(
+	ipc_space_t 		space,
+	ipc_object_t 		object,
+	mach_msg_type_name_t 	msgt_name,
+	mach_port_name_t 	*namep)
+{
+	kern_return_t kr;
+
+	if (!IO_VALID(object)) {
+		*namep = invalid_port_to_name((mach_port_t)object);
+		return MACH_MSG_SUCCESS;
+	}
+
+	if (msgt_name == MACH_MSG_TYPE_PORT_SEND) {
+		is_write_lock(space);
+		if (space->is_active &&
+		    ipc_kmsg_copyout_fast(space, object, namep)) {
+			is_write_unlock(space);
+			return MACH_MSG_SUCCESS;
+		}
+		is_write_unlock(space);
+	}
+
+	kr = ipc_object_copyout(space, object, msgt_name, TRUE, namep);
+	if (kr != KERN_SUCCESS) {
+		ipc_object_destroy(object, msgt_name);
+		if (kr == KERN_INVALID_CAPABILITY)
+			*namep = MACH_PORT_NAME_DEAD;
+		else {
+			*namep = MACH_PORT_NAME_NULL;
+			if (kr == KERN_RESOURCE_SHORTAGE)
+				return MACH_MSG_IPC_KERNEL;
+			return MACH_MSG_IPC_SPACE;
+		}
+	}
+	return MACH_MSG_SUCCESS;
+}
+
+/*
+ *	Locked variant for body copyout: the caller holds the space
+ *	write lock across the descriptor.  The fast reverse-lookup
+ *	path runs directly; anything else goes through the slow
+ *	assume-locked copyout (which may allocate entries, still
+ *	under the held lock, as ipc_object_copyout always did).
+ *
+ *	On failure the right is not destroyed here and *namep is
+ *	left untouched: destroying under the space lock would let a
+ *	receive-right teardown send notifications, wake blocked
+ *	senders and drain queues while holding it.  The caller
+ *	(ipc_kmsg_copyout_body) records the object in a deferred
+ *	list allocated before locking and destroys it after
+ *	unlocking.  The return value still distinguishes the
+ *	delivered name the caller must rewrite into the slot after
+ *	the destroy: SUCCESS with a dead object delivers DEAD (the
+ *	null-named success of the unlocked helper, preserved here),
+ *	IPC_KERNEL/SPACE deliver NULL.  Comparing the untouched
+ *	*namep slot against the object pointer is how the caller
+ *	tells failure (slot unchanged) from success (slot holds a
+ *	name or an invalid encoding).
+ */
+
+mach_msg_return_t
+ipc_kmsg_copyout_object_locked(
 	ipc_space_t 		space,
 	ipc_object_t 		object,
 	mach_msg_type_name_t 	msgt_name,
@@ -2271,79 +2420,23 @@ ipc_kmsg_copyout_object(
 		return MACH_MSG_SUCCESS;
 	}
 
-	/*
-	 *	Attempt quick copyout of send rights.  We optimize for a
-	 *	live port for which the receiver holds send (and not
-	 *	receive) rights in his local table.
-	 */
-
-	if (msgt_name != MACH_MSG_TYPE_PORT_SEND)
-		goto slow_copyout;
+	if (msgt_name == MACH_MSG_TYPE_PORT_SEND &&
+	    ipc_kmsg_copyout_fast(space, object, namep))
+		return MACH_MSG_SUCCESS;
 
     {
-	ipc_port_t port = (ipc_port_t) object;
-	ipc_entry_t entry;
-
-	is_write_lock(space);
-	if (!space->is_active) {
-		is_write_unlock(space);
-		goto slow_copyout;
-	}
-
-	ip_lock(port);
-	if (!ip_active(port) ||
-	    (entry = ipc_reverse_lookup(space,
-	                                (ipc_object_t) port)) == NULL) {
-		ip_unlock(port);
-		is_write_unlock(space);
-		goto slow_copyout;
-	}
-	*namep = entry->ie_name;
-
-	/*
-	 *	Copyout the send right, incrementing urefs
-	 *	unless it would overflow, and consume the right.
-	 */
-
-	assert(port->ip_srights > 1);
-	port->ip_srights--;
-	ip_release(port);
-	ip_unlock(port);
-
-	assert(entry->ie_bits & MACH_PORT_TYPE_SEND);
-	assert(IE_BITS_UREFS(entry->ie_bits) > 0);
-	assert(IE_BITS_UREFS(entry->ie_bits) < MACH_PORT_UREFS_MAX);
-
-    {
-	ipc_entry_bits_t bits = entry->ie_bits + 1;
-
-	if (IE_BITS_UREFS(bits) < MACH_PORT_UREFS_MAX)
-		entry->ie_bits = bits;
-    }
-
-	is_write_unlock(space);
-	return MACH_MSG_SUCCESS;
-    }
-
-    slow_copyout:
-
-   {
 	kern_return_t kr;
 
-	kr = ipc_object_copyout(space, object, msgt_name, TRUE, namep);
+	kr = ipc_object_copyout_assume_locked(space, object, msgt_name,
+					      TRUE, namep);
 	if (kr != KERN_SUCCESS) {
-		ipc_object_destroy(object, msgt_name);
-
+		assert(IO_VALID(object));
 		if (kr == KERN_INVALID_CAPABILITY)
-			*namep = MACH_PORT_NAME_DEAD;
-		else {
-			*namep = MACH_PORT_NAME_NULL;
-
-			if (kr == KERN_RESOURCE_SHORTAGE)
-				return MACH_MSG_IPC_KERNEL;
-			else
-				return MACH_MSG_IPC_SPACE;
-		}
+			return MACH_MSG_SUCCESS;
+		else if (kr == KERN_RESOURCE_SHORTAGE)
+			return MACH_MSG_IPC_KERNEL;
+		else
+			return MACH_MSG_IPC_SPACE;
 	}
 
 	return MACH_MSG_SUCCESS;
@@ -2451,13 +2544,108 @@ ipc_kmsg_copyout_body(
 			objects = (ipc_object_t *)
 				(is_inline ? saddr : * (vm_offset_t *) saddr);
 
-			/* copyout port rights carried in the message */
+			/* Copyout port rights under one write lock for the
+			 * whole descriptor.  Copyout always mutates the
+			 * receiving space (entry alloc/urefs/reverse map),
+			 * so there is no read-lock variant.  A right whose
+			 * copyout fails is recorded in a deferred list
+			 * (object pointer plus the delivered name to
+			 * rewrite: DEAD for a mid-copyout death, NULL
+			 * otherwise) and destroyed only after the unlock,
+			 * since a receive-right teardown sends
+			 * notifications and drains queues and must not run
+			 * under the lock.  The list is allocated lazily on
+			 * the first failure, so the common all-success
+			 * path allocates nothing; if that allocation
+			 * fails the right is destroyed inline under the
+			 * lock (the pre-batch behaviour) and delivered as
+			 * NULL.  A dead space fails every right without
+			 * calling the helper. */
+			if (number != 0) {
+				struct {
+					ipc_object_t object;
+					mach_port_name_t deliver;
+					mach_msg_type_number_t index;
+				} *failed = NULL;
+				vm_size_t failed_size = sizeof(*failed) * number;
+				mach_msg_type_number_t failed_count = 0;
+				boolean_t failed_noalloc = FALSE;
 
-			for (i = 0; i < number; i++) {
-				ipc_object_t object = objects[i];
+				is_write_lock(space);
+				if (space->is_active) {
+					for (i = 0; i < number; i++) {
+						ipc_object_t object = objects[i];
+						mach_msg_return_t omr;
 
-				mr |= ipc_kmsg_copyout_object_to_port(space, object,
-								      name, (mach_port_t *)&objects[i]);
+						omr = ipc_kmsg_copyout_object_to_port_locked(
+							space, object, name,
+							(mach_port_t *)&objects[i]);
+						mr |= omr;
+						/* Failure leaves the slot
+						 * holding the object pointer
+						 * (see the helper); success
+						 * leaves a name/invalid
+						 * encoding. */
+						if (IO_VALID(object) &&
+						    ((mach_port_t) objects[i] ==
+						     (mach_port_t) object)) {
+							mach_port_name_t deliver =
+								(omr == MACH_MSG_SUCCESS) ?
+								MACH_PORT_NAME_DEAD :
+								MACH_PORT_NAME_NULL;
+
+							if (!failed_noalloc &&
+							    failed == NULL) {
+								failed = (typeof(failed))
+									kalloc(failed_size);
+								if (failed == NULL)
+									failed_noalloc = TRUE;
+							}
+							if (failed != NULL) {
+								failed[failed_count].object = object;
+								failed[failed_count].deliver = deliver;
+								failed[failed_count].index = i;
+								failed_count++;
+							} else {
+								ipc_object_destroy(object, name);
+								objects[i] = (ipc_object_t) MACH_PORT_NULL;
+							}
+						}
+					}
+				} else {
+					mr |= MACH_MSG_IPC_SPACE;
+					for (i = 0; i < number; i++) {
+						ipc_object_t object = objects[i];
+
+						if (IO_VALID(object)) {
+							if (!failed_noalloc &&
+							    failed == NULL) {
+								failed = (typeof(failed))
+									kalloc(failed_size);
+								if (failed == NULL)
+									failed_noalloc = TRUE;
+							}
+							if (failed != NULL) {
+								failed[failed_count].object = object;
+								failed[failed_count].deliver = MACH_PORT_NAME_NULL;
+								failed[failed_count].index = i;
+								failed_count++;
+							} else
+								ipc_object_destroy(object, name);
+						}
+						objects[i] = (ipc_object_t) MACH_PORT_NULL;
+					}
+				}
+				is_write_unlock(space);
+
+				if (failed != NULL) {
+					for (i = 0; i < failed_count; i++) {
+						ipc_object_destroy(failed[i].object, name);
+						objects[failed[i].index] =
+							(ipc_object_t) failed[i].deliver;
+					}
+					kfree((vm_offset_t) failed, failed_size);
+				}
 			}
 		}
 
