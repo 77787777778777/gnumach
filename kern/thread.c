@@ -64,6 +64,7 @@
 #include <kern/smp.h>
 #include <kern/mach_clock.h>
 #include <string.h>
+#include <vm/vm_fault.h>	/* vm_fault_state_release */
 #include <vm/vm_kern.h>
 #include <vm/vm_user.h>
 #include <ipc/ipc_kmsg.h>
@@ -352,6 +353,7 @@ void thread_init(void)
 
 	thread_template.recover = (vm_offset_t) 0;
 	thread_template.vm_privilege = 0;
+	thread_template.fault_state = NULL;	/* (reset) vm/vm_fault.c */
 
 	thread_template.user_stop_count = 1;
 
@@ -732,6 +734,7 @@ void thread_deallocate(
 	evc_notify_abort(thread);
 
 	pcb_terminate(thread);
+	vm_fault_state_release(thread);
 	kmem_cache_free(&thread_cache, (vm_offset_t) thread);
 }
 
