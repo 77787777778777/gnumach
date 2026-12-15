@@ -96,17 +96,31 @@ MACRO_END
  *	The per-processor cache seems to miss less than a per-thread cache,
  *	and it also uses less memory.  Access to the cache doesn't
  *	require locking.
+ *
+ *	The cache holds up to IKM_CACHE_SLOTS buffers per processor in a
+ *	simple stack.  A single slot thrashes whenever messages queue up
+ *	(or a second buffer is freed while the slot is taken), sending the
+ *	excess through kalloc/kfree anyway, so a few slots absorb bursts
+ *	without giving up the lock-free fast path.
  */
 
-extern ipc_kmsg_t	ipc_kmsg_cache[NCPUS];
+#define	IKM_CACHE_SLOTS	4
+
+extern ipc_kmsg_t	ipc_kmsg_cache[NCPUS][IKM_CACHE_SLOTS];
+extern unsigned int	ipc_kmsg_cache_count[NCPUS];
 
 #define ikm_cache()     ipc_kmsg_cache[cpu_number()]
+#define ikm_cache_count() ipc_kmsg_cache_count[cpu_number()]
 
 #define ikm_cache_alloc_try()						\
 MACRO_BEGIN								\
-	ipc_kmsg_t __kmsg = ikm_cache();				\
-	if (__kmsg != IKM_NULL) {					\
-		ikm_cache() = IKM_NULL;					\
+	ipc_kmsg_t __kmsg = IKM_NULL;					\
+	unsigned int __count = ikm_cache_count();			\
+	if (__count != 0) {						\
+		__count--;						\
+		__kmsg = ikm_cache()[__count];			\
+		ikm_cache()[__count] = IKM_NULL;			\
+		ikm_cache_count() = __count;			\
 		ikm_check_initialized(__kmsg, IKM_SAVED_KMSG_SIZE);	\
 	}								\
 	__kmsg;								\
@@ -126,8 +140,10 @@ MACRO_END
 #define ikm_cache_free_try(kmsg)					\
 MACRO_BEGIN								\
 	int __success = 0;						\
-	if (ikm_cache() == IKM_NULL) {					\
-		ikm_cache() = (kmsg);					\
+	unsigned int __count = ikm_cache_count();			\
+	if (__count < IKM_CACHE_SLOTS) {				\
+		ikm_cache()[__count] = (kmsg);				\
+		ikm_cache_count() = __count + 1;			\
 		__success = 1;						\
 	}								\
 	__success;							\
@@ -136,8 +152,8 @@ MACRO_END
 #define ikm_cache_free(kmsg)						\
 MACRO_BEGIN								\
 	if (((kmsg)->ikm_size == IKM_SAVED_KMSG_SIZE) &&		\
-	    (ikm_cache() == IKM_NULL))					\
-		ikm_cache() = (kmsg);					\
+	    (ikm_cache_count() < IKM_CACHE_SLOTS))			\
+		(void) ikm_cache_free_try(kmsg);			\
 	else								\
 		ikm_free(kmsg);						\
 MACRO_END

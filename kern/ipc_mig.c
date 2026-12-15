@@ -164,7 +164,7 @@ mach_msg(
 
 		mr = ipc_kmsg_copyin(kmsg, space, map, MACH_PORT_NULL);
 		if (mr != MACH_MSG_SUCCESS) {
-			ikm_free(kmsg);
+			ikm_cache_free(kmsg);
 			return mr;
 		}
 
