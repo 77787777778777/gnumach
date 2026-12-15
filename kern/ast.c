@@ -199,7 +199,9 @@ ast_check(void)
 		   */
 		  if (rq->count > 0) {
 		    runq_findbit(rq->bitmap, &rq->low);
-		    if (rq->low <= thread->sched_pri) {
+		    /* Strict <: equal-priority peers do not preempt
+		     * here; see the csw_needed note in sched.h. */
+		    if (rq->low < thread->sched_pri) {
 		      ast_on(mycpu, AST_BLOCK);
 		    }
 		  }
