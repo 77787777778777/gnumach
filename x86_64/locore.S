@@ -1446,10 +1446,10 @@ ENTRY(syscall64)
 	 * remaining ones to the kernel stack, handling page faults when
 	 * accessing the user stack.
 	 */
-	negl	%eax			/* get system call number */
-	jl	_syscall64_range	/* out of range if it was positive */
-	cmpl	EXT(mach_trap_count),%eax	/* check system call table bounds */
-	jg	_syscall64_range	/* error if out of range */
+	negl	%eax			/* ABI trap numbers are negative */
+	mov	EXT(mach_trap_count),%r11d	/* zero-extended bound (%r11 dead here) */
+	cmpq	%r11,%rax		/* unsigned: catches negative-through-negl and too-large alike */
+	jae	_syscall64_range
 	shll	$5,%eax			/* manual indexing of mach_trap_t */
 
 	/* check if we need to place some arguments on the stack */
