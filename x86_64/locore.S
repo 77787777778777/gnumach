@@ -1635,6 +1635,80 @@ copyout_fail:
 	jmp	copyout_ret		/* pop frame and return */
 
 /*
+ * Header-only copyin/copyout: exactly 32 bytes, four quadword
+ * moves, no rep-string setup.  Same ABI and fault contract as
+ * copyin/copyout (RECOVER to the shared failure labels); the
+ * 32-byte size is fixed so callers need not pass a count.
+ * Messages are the hottest copyinmsg/copyoutmsg case under KVM,
+ * where rep movs startup dominates a 32-byte transfer.
+ *
+ * copyin32 must reproduce copyinmsg's name masking: user port
+ * names occupy only the low 32 bits of each 64-bit port slot, so
+ * the high halves are zeroed on the way in (the generic path
+ * masks after copyin; a plain quadword copy would leak user
+ * garbage into the kernel pointer fields).  copyout32 needs no
+ * masking: kernel port values written to user names truncate
+ * naturally, and the high halves are the do_not_use padding
+ * user space ignores.
+ *
+ * Each move also needs a RETRY entry pointing at itself: a
+ * demand fault that vm_fault satisfies retries the faulting
+ * instruction via retry_table, unlike rep movs whose register
+ * state already encodes progress.  Without it the same load
+ * faults forever after the page is faulted in.  The moves are
+ * absolute and idempotent, so re-execution is safe.  Numeric
+ * label 9 is reused per move; each RETRY/RECOVER pair binds to
+ * the next 9: in text order.
+ */
+ENTRY(copyin32)
+	xchgq   %rsi,%rdi		/* Get user source and kernel destination */
+	movq	$VM_MAX_ADDRESS, %rcx
+	cmpq	%rcx,%rsi		/* Check segment limit by hand */
+	jae	copyin_fail
+	RETRY(9f)
+	RECOVER(copyin_fail)
+	movq	0(%rsi),%rcx
+	movq	%rcx,0(%rdi)
+	RETRY(9f)
+	RECOVER(copyin_fail)
+	movl	8(%rsi),%ecx		/* zero-extend remote name */
+	movq	%rcx,8(%rdi)
+	RETRY(9f)
+	RECOVER(copyin_fail)
+	movl	16(%rsi),%ecx		/* zero-extend local name */
+	movq	%rcx,16(%rdi)
+	RETRY(9f)
+	RECOVER(copyin_fail)
+	movq	24(%rsi),%rcx
+	movq	%rcx,24(%rdi)
+	xorq	%rax,%rax		/* return 0 for success */
+	ret
+
+ENTRY(copyout32)
+	xchgq   %rsi,%rdi		/* Get user source and kernel destination */
+	movq	$VM_MAX_ADDRESS, %rcx
+	cmpq	%rcx,%rdi		/* Check segment limit by hand */
+	jae	copyout_fail
+	RETRY(9f)
+	RECOVER(copyout_fail)
+	movq	0(%rsi),%rcx
+	movq	%rcx,0(%rdi)
+	RETRY(9f)
+	RECOVER(copyout_fail)
+	movq	8(%rsi),%rcx
+	movq	%rcx,8(%rdi)
+	RETRY(9f)
+	RECOVER(copyout_fail)
+	movq	16(%rsi),%rcx
+	movq	%rcx,16(%rdi)
+	RETRY(9f)
+	RECOVER(copyout_fail)
+	movq	24(%rsi),%rcx
+	movq	%rcx,24(%rdi)
+	xorq	%rax,%rax		/* return 0 for success */
+	ret
+
+/*
  * int inst_fetch(int eip, int cs);
  *
  * Fetch instruction byte.  Return -1 if invalid address.

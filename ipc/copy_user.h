@@ -31,11 +31,13 @@ int copyinmsg(
 	size_t		usize,
 	size_t		ksize);
 
-#ifdef USER32
-int copyoutmsg(
+#ifdef __LP64__
+/* Defined in copy_user.c for both USER32 and 64-bit paths; the
+ * 64-bit form adds the header-only copyout32 fast path. */
+extern int copyoutmsg(
 	const void	*kernelbuf,
 	void		*userbuf,
-	size_t		ksize);
+	size_t		kn);
 #else
 #define copyoutmsg	copyout
 #endif

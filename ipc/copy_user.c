@@ -24,6 +24,7 @@
 #include <ipc/copy_user.h>
 #include <kern/debug.h>
 #include <mach/boolean.h>
+#include <machine/locore.h>
 
 
 /* Mach field descriptors measure size in bits */
@@ -446,7 +447,15 @@ int copyinmsg (const void *userbuf, void *kernelbuf, const size_t usize, const s
   /* The 64 bit interface ensures the header is the same size, so it does not need any resizing. */
   _Static_assert(sizeof(mach_msg_header_t) == sizeof(mach_msg_user_header_t),
 		 "mach_msg_header_t and mach_msg_user_header_t expected to be of the same size");
-  if (copyin(umsg, kmsg, usize))
+  _Static_assert(sizeof(mach_msg_header_t) == 32,
+		 "copyin32 assumes a 32-byte header");
+  /* Header-only messages are the fast-path norm: four quadword
+   * moves beat rep-string setup for 32 bytes.  Larger sizes keep
+   * the generic copyin. */
+  if (usize == sizeof(mach_msg_header_t)) {
+    if (copyin32(umsg, kmsg))
+      return 1;
+  } else if (copyin(umsg, kmsg, usize))
     return 1;
 
   kmsg->msgh_size = usize;
@@ -535,6 +544,18 @@ int copyoutmsg (const void *kernelbuf, void *userbuf, const size_t ksize)
   if (copyout(&usize, &umsg->msgh_size, sizeof(umsg->msgh_size)))
     return 1;
   return 0;
+}
+#else
+/* This is defined simply as copyout for !USER32.  */
+int copyoutmsg (const void *kernelbuf, void *userbuf, const size_t ksize)
+{
+  _Static_assert(sizeof(mach_msg_header_t) == 32,
+		 "copyout32 assumes a 32-byte header");
+  /* Mirror copyinmsg: header-only copies use four quadword moves
+   * instead of rep-string setup. */
+  if (ksize == sizeof(mach_msg_header_t))
+    return copyout32(kernelbuf, userbuf);
+  return copyout(kernelbuf, userbuf, ksize);
 }
 #endif  /* USER32 */
 
