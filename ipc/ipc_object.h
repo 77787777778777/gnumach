@@ -142,6 +142,14 @@ extern kern_return_t
 ipc_object_copyin(ipc_space_t, mach_port_name_t,
 		  mach_msg_type_name_t, ipc_object_t *);
 
+extern boolean_t
+ipc_object_copyin_readable(mach_msg_type_name_t);
+
+extern kern_return_t
+ipc_object_copyin_assume_locked(ipc_space_t, mach_port_name_t,
+				mach_msg_type_name_t, ipc_object_t *,
+				ipc_port_t *);
+
 extern void
 ipc_object_copyin_from_kernel(ipc_object_t, mach_msg_type_name_t);
 
@@ -151,6 +159,11 @@ ipc_object_destroy(ipc_object_t, mach_msg_type_name_t);
 extern kern_return_t
 ipc_object_copyout(ipc_space_t, ipc_object_t,
 		   mach_msg_type_name_t, boolean_t, mach_port_name_t *);
+
+extern kern_return_t
+ipc_object_copyout_assume_locked(ipc_space_t, ipc_object_t,
+				 mach_msg_type_name_t, boolean_t,
+				 mach_port_name_t *);
 
 extern kern_return_t
 ipc_object_copyout_name(ipc_space_t, ipc_object_t,

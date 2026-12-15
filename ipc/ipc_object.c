@@ -402,6 +402,17 @@ ipc_object_copyin_type(
  *		KERN_INVALID_RIGHT	Name doesn't denote correct right.
  */
 
+boolean_t
+ipc_object_copyin_readable(mach_msg_type_name_t msgt_name)
+{
+	/* Only MAKE_SEND/MAKE_SEND_ONCE never mutate the entry.
+	 * COPY_SEND mutates via ipc_right_check when the port is
+	 * dead, so it stays on the write path here and in body
+	 * copyin (ipc_kmsg_copyin_body batches it write-held). */
+	return (msgt_name == MACH_MSG_TYPE_MAKE_SEND) ||
+	       (msgt_name == MACH_MSG_TYPE_MAKE_SEND_ONCE);
+}
+
 kern_return_t
 ipc_object_copyin(
 	ipc_space_t		space,
@@ -410,30 +421,77 @@ ipc_object_copyin(
 	ipc_object_t		*objectp)
 {
 	ipc_entry_t entry;
-	ipc_port_t soright;
+	ipc_port_t soright = IP_NULL;
+	boolean_t readable;
 	kern_return_t kr;
 
-	/*
-	 *	Could first try a read lock when doing
-	 *	MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND,
-	 *	and MACH_MSG_TYPE_MAKE_SEND_ONCE.
-	 */
-
-	kr = ipc_right_lookup_write(space, name, &entry);
+	/* MAKE_SEND/MAKE_SEND_ONCE require a RECEIVE entry, so the
+	 * entry can never become TYPE_NONE here and dealloc (which
+	 * needs the write lock) is unreachable on the read path. */
+	readable = ipc_object_copyin_readable(msgt_name);
+	if (readable)
+		kr = ipc_right_lookup_read(space, name, &entry);
+	else
+		kr = ipc_right_lookup_write(space, name, &entry);
 	if (kr != KERN_SUCCESS)
 		return kr;
-	/* space is write-locked and active */
+	/* space is locked (read or write) and active */
 
 	kr = ipc_right_copyin(space, name, entry,
 			      msgt_name, TRUE,
 			      objectp, &soright);
-	if (IE_BITS_TYPE(entry->ie_bits) == MACH_PORT_TYPE_NONE)
+	if (IE_BITS_TYPE(entry->ie_bits) == MACH_PORT_TYPE_NONE) {
+		assert(!readable);
 		ipc_entry_dealloc(space, name, entry);
-	is_write_unlock(space);
+	}
+	if (readable)
+		is_read_unlock(space);
+	else
+		is_write_unlock(space);
 
 	if ((kr == KERN_SUCCESS) && (soright != IP_NULL))
 		ipc_notify_port_deleted(soright, name);
 
+	return kr;
+}
+
+/*
+ *	Routine:	ipc_object_copyin_assume_locked
+ *	Purpose:
+ *		Copyin a capability with the space lock already held
+ *		(read or write, matching ipc_object_copyin_readable).
+ *		Returns with the lock still held; the caller owns
+ *		unlocking and any port-deleted notification.
+ *	Conditions:
+ *		Space is locked and active.  Read-held is only valid
+ *		for MAKE_SEND/MAKE_SEND_ONCE, which never clear the
+ *		entry type, so ipc_entry_dealloc (write-locked only)
+ *		is unreachable on that path.
+ */
+
+kern_return_t
+ipc_object_copyin_assume_locked(
+	ipc_space_t		space,
+	mach_port_name_t	name,
+	mach_msg_type_name_t	msgt_name,
+	ipc_object_t		*objectp,
+	ipc_port_t		*sorightp)
+{
+	ipc_entry_t entry;
+	kern_return_t kr;
+
+	*sorightp = IP_NULL;
+	entry = ipc_entry_lookup(space, name);
+	if (entry == IE_NULL)
+		return KERN_INVALID_NAME;
+
+	kr = ipc_right_copyin(space, name, entry,
+			      msgt_name, TRUE,
+			      objectp, sorightp);
+	if (IE_BITS_TYPE(entry->ie_bits) == MACH_PORT_TYPE_NONE) {
+		assert(!ipc_object_copyin_readable(msgt_name));
+		ipc_entry_dealloc(space, name, entry);
+	}
 	return kr;
 }
 
@@ -610,6 +668,26 @@ ipc_object_copyout(
 	boolean_t		overflow,
 	mach_port_name_t	*namep)
 {
+	kern_return_t kr;
+
+	assert(IO_VALID(object));
+	assert(io_otype(object) == IOT_PORT);
+
+	is_write_lock(space);
+	kr = ipc_object_copyout_assume_locked(space, object, msgt_name,
+					      overflow, namep);
+	is_write_unlock(space);
+	return kr;
+}
+
+kern_return_t
+ipc_object_copyout_assume_locked(
+	ipc_space_t		space,
+	ipc_object_t		object,
+	mach_msg_type_name_t	msgt_name,
+	boolean_t		overflow,
+	mach_port_name_t	*namep)
+{
 	mach_port_name_t name;
 	ipc_entry_t entry;
 	kern_return_t kr;
@@ -617,14 +695,13 @@ ipc_object_copyout(
 	assert(IO_VALID(object));
 	assert(io_otype(object) == IOT_PORT);
 
-	is_write_lock(space);
+	/* The space can die after the caller lock-checks it (a task
+	 * being terminated by another thread), so a dead space is a
+	 * returnable error here, not an invariant violation. */
+	if (!space->is_active)
+		return KERN_INVALID_TASK;
 
 	for (;;) {
-		if (!space->is_active) {
-			is_write_unlock(space);
-			return KERN_INVALID_TASK;
-		}
-
 		if ((msgt_name != MACH_MSG_TYPE_PORT_SEND_ONCE) &&
 		    ipc_right_reverse(space, object, &name, &entry)) {
 			/* object is locked and active */
@@ -634,10 +711,8 @@ ipc_object_copyout(
 		}
 
 		kr = ipc_entry_alloc(space, &name, &entry);
-		if (kr != KERN_SUCCESS) {
-			is_write_unlock(space);
+		if (kr != KERN_SUCCESS)
 			return kr;
-		}
 
 		assert(IE_BITS_TYPE(entry->ie_bits) == MACH_PORT_TYPE_NONE);
 		assert(entry->ie_object == IO_NULL);
@@ -646,7 +721,6 @@ ipc_object_copyout(
 		if (!io_active(object)) {
 			io_unlock(object);
 			ipc_entry_dealloc(space, name, entry);
-			is_write_unlock(space);
 			return KERN_INVALID_CAPABILITY;
 		}
 
@@ -659,7 +733,6 @@ ipc_object_copyout(
 	kr = ipc_right_copyout(space, name, entry,
 			       msgt_name, overflow, object);
 	/* object is unlocked */
-	is_write_unlock(space);
 
 	if (kr == KERN_SUCCESS)
 		*namep = name;
