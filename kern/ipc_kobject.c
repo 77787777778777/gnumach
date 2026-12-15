@@ -33,6 +33,7 @@
  *	Functions for letting a port represent a kernel object.
  */
 
+#include <kern/atomic.h>
 #include <kern/debug.h>
 #include <kern/macros.h>
 #include <kern/printf.h>
@@ -178,7 +179,7 @@ ipc_kobject_server(ipc_kmsg_t request)
 #endif	/* MACH_MACHINE_ROUTINES */
 	) {
 	    (*routine)(&request->ikm_header, &reply->ikm_header);
-	    kernel_task->messages_received++;
+	    atomic_fetch_add(&kernel_task->messages_received, 1);
 	} else {
 	    if (unlikely(!ipc_kobject_notify(&request->ikm_header,
 		&reply->ikm_header))) {
@@ -189,10 +190,10 @@ ipc_kobject_server(ipc_kmsg_t request)
 		       request->ikm_header.msgh_id);
 #endif	/* MACH_IPC_TEST */
 	    } else {
-		kernel_task->messages_received++;
+		atomic_fetch_add(&kernel_task->messages_received, 1);
 	    }
 	}
-	kernel_task->messages_sent++;
+	atomic_fetch_add(&kernel_task->messages_sent, 1);
     }
 	check_simple_locks();
 

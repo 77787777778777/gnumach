@@ -37,6 +37,7 @@
 #include <mach/port.h>
 #include <mach/message.h>
 #include <kern/assert.h>
+#include <kern/atomic.h>
 #include <kern/counters.h>
 #include <kern/debug.h>
 #include <kern/sched_prim.h>
@@ -375,7 +376,7 @@ ipc_mqueue_send(
 	}
     }
 
-	current_task()->messages_sent++;
+	atomic_fetch_add(&current_task()->messages_sent, 1);
 
 	return MACH_MSG_SUCCESS;
 }
@@ -688,7 +689,7 @@ ipc_mqueue_receive(
 	ip_unlock(port);
     }
 
-	current_task()->messages_received++;
+	atomic_fetch_add(&current_task()->messages_received, 1);
 
 	*kmsgp = kmsg;
 	*seqnop = seqno;

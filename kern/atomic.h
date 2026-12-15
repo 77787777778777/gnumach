@@ -51,4 +51,13 @@
 #define atomic_swap_seq(ptr, val)   \
   __atomic_swap_helper (ptr, val, SEQ_CST)
 
+/* Atomically add VAL to *PTR, evaluating to its previous value.
+ * Relaxed ordering suffices for counters/timestamps with no
+ * accompanying data publication. */
+#define __atomic_fetch_add_helper(ptr, val, mo) \
+  __atomic_fetch_add ((ptr), (val), __ATOMIC_##mo)
+
+#define atomic_fetch_add(ptr, val) \
+  __atomic_fetch_add_helper (ptr, val, RELAXED)
+
 #endif

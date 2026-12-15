@@ -35,6 +35,7 @@
  */
 
 #include <kern/printf.h>
+#include <kern/atomic.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -60,7 +61,6 @@
 
 def_simple_lock_data(, ipc_port_multiple_lock_data)
 
-def_simple_lock_data(, ipc_port_timestamp_lock_data)
 ipc_port_timestamp_t ipc_port_timestamp_data;
 
 /*
@@ -72,13 +72,10 @@ ipc_port_timestamp_t ipc_port_timestamp_data;
 ipc_port_timestamp_t
 ipc_port_timestamp(void)
 {
-	ipc_port_timestamp_t timestamp;
-
-	ipc_port_timestamp_lock();
-	timestamp = ipc_port_timestamp_data++;
-	ipc_port_timestamp_unlock();
-
-	return timestamp;
+	/* Fetch-add gives a unique, wrapping timestamp without the
+	 * global lock; relaxed ordering suffices since the value
+	 * only orders port deaths against each other. */
+	return atomic_fetch_add(&ipc_port_timestamp_data, 1);
 }
 
 /*
