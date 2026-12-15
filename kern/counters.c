@@ -84,4 +84,6 @@ mach_counter_t c_pv_eoi_misses = 0;
 mach_counter_t c_invoke_state_wakeups = 0;
 mach_counter_t c_port_dealloc_fast = 0;
 mach_counter_t c_port_dealloc_slow = 0;
+mach_counter_t c_self_copyout_fast = 0;
+mach_counter_t c_self_copyout_slow = 0;
 #endif	/* MACH_COUNTERS */

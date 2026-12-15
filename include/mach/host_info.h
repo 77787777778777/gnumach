@@ -139,6 +139,10 @@ struct host_counters_info {
 	 * fast-path hits and generic-path fallbacks. */
 	integer_t	port_dealloc_fast;
 	integer_t	port_dealloc_slow;
+	/* Appended after dealloc slots: mach_task_self /
+	 * mach_thread_self inline copyout hits and fallbacks. */
+	integer_t	self_copyout_fast;
+	integer_t	self_copyout_slow;
 };
 
 typedef	struct host_counters_info	host_counters_info_data_t;
