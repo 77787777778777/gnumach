@@ -52,6 +52,7 @@
 #include <vm/vm_object.h>
 #include <vm/vm_page.h>
 #include <vm/vm_types.h>
+#include <kern/atomic.h>
 #include <kern/list.h>
 #include <kern/lock.h>
 #include <kern/rbtree.h>
@@ -225,6 +226,15 @@ struct vm_map {
  */
 typedef struct vm_map_version {
 	unsigned int	main_timestamp;
+	/*
+	 *	TRUE exactly while this version holds the map read lock
+	 *	acquired by vm_map_verify, i.e. a vm_map_verify_done is
+	 *	owed.  FALSE after vm_map_lookup (which zeroes it) and
+	 *	after every failed verify, fast or locked.  Uninitialized
+	 *	versions (the vm_map_copy callers that only read
+	 *	main_timestamp themselves) are never passed to verify.
+	 */
+	boolean_t		locked;
 } vm_map_version_t;
 
 /*
@@ -373,7 +383,8 @@ void vm_map_unlock(struct vm_map *map);
 #define vm_map_lock_write_to_read(map) \
 		lock_write_to_read(&(map)->lock)
 #define vm_map_lock_read_to_write(map) \
-		(lock_read_to_write(&(map)->lock) || (((map)->timestamp++), 0))
+		(lock_read_to_write(&(map)->lock) || \
+		 ((void) atomic_fetch_add(&(map)->timestamp, 1), 0))
 #define vm_map_lock_set_recursive(map) \
 		lock_set_recursive(&(map)->lock)
 #define vm_map_lock_clear_recursive(map) \
@@ -498,10 +509,12 @@ static inline void vm_map_set_name(vm_map_t map, const char *name)
 						/* Physical map associated
 						 * with this address map */
 
-#define		vm_map_verify_done(map, version)    (vm_map_unlock_read(map))
+#define		vm_map_verify_done(map, version)    \
+	((version)->locked ? (vm_map_unlock_read(map), (void) 0) : (void) 0)
 						/* Operation that required
 						 * a verified lookup is
-						 * now complete */
+						 * now complete; unlocks only
+						 * when a read hold is owed */
 /*
  *	Pageability functions.
  */

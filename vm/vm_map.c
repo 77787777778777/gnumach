@@ -41,6 +41,7 @@
 #include <mach/vm_param.h>
 #include <mach/vm_wire.h>
 #include <kern/assert.h>
+#include <kern/atomic.h>
 #include <kern/debug.h>
 #include <kern/kalloc.h>
 #include <kern/mach.server.h>
@@ -263,7 +264,7 @@ void vm_map_lock(struct vm_map *map)
 		assert(current_thread()->vm_privilege != 0);
 	}
 
-	map->timestamp++;
+	atomic_fetch_add(&map->timestamp, 1);
 }
 
 void vm_map_unlock(struct vm_map *map)
@@ -4915,7 +4916,7 @@ kern_return_t vm_map_lookup(
 			if (vm_map_lock_read_to_write(map)) {
 				goto RetryLookup;
 			}
-			map->timestamp++;
+			atomic_fetch_add(&map->timestamp, 1);
 
 			vm_object_shadow(
 			    &entry->object.vm_object,
@@ -4972,6 +4973,7 @@ kern_return_t vm_map_lookup(
 	 */
 
 	out_version->main_timestamp = map->timestamp;
+	out_version->locked = FALSE;
 
 	RETURN(KERN_SUCCESS);
 
@@ -4984,20 +4986,55 @@ kern_return_t vm_map_lookup(
  *	Verifies that the map in question has not changed
  *	since the given version.  If successful, the map
  *	will not change until vm_map_verify_done() is called.
+ *
+ *	Fast fail only: an unchanged timestamp observed lock-free
+ *	proves no writer ran since the lookup saved it, so we skip
+ *	straight to taking the read lock that freezes the map for the
+ *	caller.  Success must still hold that lock -- a writer racing
+ *	in after a lock-free success could unmap/replace the entry
+ *	while the caller pmap_enters or copies into a page validated
+ *	against the old entry, and neither vm_fault nor vm_fault_copy
+ *	re-checks the object/offset after verify (the retry loop
+ *	compares only on mismatch).  So the lock-free check removes
+ *	only the locked mismatch round-trip; it cannot by itself
+ *	remove the successful-path acquisition.  A changed timestamp
+ *	serializes through lock_read as before, which also orders
+ *	the plain load against the atomic writers.
+ *
+ *	version->locked is always TRUE on success now; it is kept so
+ *	vm_map_verify_done remains a no-op for any future lock-free
+ *	success path and to document the pairing.
  */
 boolean_t	vm_map_verify(
 	vm_map_t		map,
 	vm_map_version_t 	*version)	/* REF */
 {
-	boolean_t	result;
+	/*
+	 *	Fast fail is the only lock-free exit: if the timestamp
+	 *	moved, fail without ever touching the lock word.  The
+	 *	retry loops in callers redo vm_map_lookup with a fresh
+	 *	version, so no lock is owed on this path.  locked is
+	 *	cleared first so a stale TRUE from an earlier verify on
+	 *	this version can never leak into a later verify_done.
+	 */
+	if (atomic_load(&map->timestamp) != version->main_timestamp) {
+		version->locked = FALSE;
+		return(FALSE);
+	}
 
 	vm_map_lock_read(map);
-	result = (map->timestamp == version->main_timestamp);
-
-	if (!result)
+	version->locked = TRUE;
+	if (map->timestamp != version->main_timestamp) {
 		vm_map_unlock_read(map);
-
-	return(result);
+		version->locked = FALSE;
+		return(FALSE);
+	}
+	return(TRUE);
+	/*
+	 *	locked stays TRUE on success: exactly one read hold is
+	 *	owed to vm_map_verify_done, matching the pre-patch
+	 *	contract where verify held the lock on success only.
+	 */
 }
 
 /*
