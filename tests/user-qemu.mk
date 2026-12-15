@@ -253,6 +253,7 @@ USER_TESTS := \
 	tests/test-vm \
 	tests/test-syscalls \
 	tests/test-machmsg \
+	tests/test-oolports \
 	tests/test-task \
 	tests/test-threads \
 	tests/test-thread-state \
