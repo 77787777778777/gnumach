@@ -135,6 +135,10 @@ struct host_counters_info {
 	/* Appended after PV EOI slots: thread_invoke TH_EV_STATE wakeups
 	 * that found a waiter and took the full wakeup fallback. */
 	integer_t	invoke_state_wakeups;
+	/* Appended after invoke slot: mach_port_deallocate inline
+	 * fast-path hits and generic-path fallbacks. */
+	integer_t	port_dealloc_fast;
+	integer_t	port_dealloc_slow;
 };
 
 typedef	struct host_counters_info	host_counters_info_data_t;

@@ -244,6 +244,8 @@ kern_return_t	host_info(
 		counters_info->pv_eoi_hits = c_pv_eoi_hits;
 		counters_info->pv_eoi_misses = c_pv_eoi_misses;
 		counters_info->invoke_state_wakeups = c_invoke_state_wakeups;
+		counters_info->port_dealloc_fast = c_port_dealloc_fast;
+		counters_info->port_dealloc_slow = c_port_dealloc_slow;
 
 		*count = HOST_COUNTERS_INFO_COUNT;
 		return KERN_SUCCESS;
