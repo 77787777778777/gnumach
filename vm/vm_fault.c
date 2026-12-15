@@ -37,6 +37,7 @@
 #include <vm/vm_fault.h>
 #include <mach/kern_return.h>
 #include <mach/message.h>	/* for error codes */
+#include <kern/atomic.h>
 #include <kern/counters.h>
 #include <kern/debug.h>
 #include <kern/thread.h>
@@ -246,8 +247,8 @@ vm_fault_return_t vm_fault_page(
 	}
 
 	vm_stat_sample(SAMPLED_PC_VM_FAULTS_ANY);
-	vm_stat.faults++;		/* needs lock XXX */
-	current_task()->faults++;
+	vm_stat.faults++;		/* vm_stat needs lock XXX; per-task is atomic */
+	atomic_fetch_add(&current_task()->faults, 1);
 
 /*
  *	Recovery actions
@@ -465,7 +466,7 @@ vm_fault_return_t vm_fault_page(
 					vm_stat_sample(SAMPLED_PC_VM_ZFILL_FAULTS);
 
 					vm_stat.zero_fill_count++;
-					current_task()->zero_fills++;
+					atomic_fetch_add(&current_task()->zero_fills, 1);
 					vm_object_lock(object);
 					pmap_clear_modify(m->phys_addr);
 					break;
@@ -547,7 +548,7 @@ vm_fault_return_t vm_fault_page(
 				if (m->inactive)  {
 				    	vm_stat_sample(SAMPLED_PC_VM_REACTIVATION_FAULTS);
 					vm_stat.reactivations++;
-					current_task()->reactivations++;
+					atomic_fetch_add(&current_task()->reactivations, 1);
 				}
 
 				VM_PAGE_QUEUES_REMOVE(m);
@@ -647,7 +648,7 @@ vm_fault_return_t vm_fault_page(
 
 			vm_stat.pageins++;
 		    	vm_stat_sample(SAMPLED_PC_VM_PAGEIN_FAULTS);
-			current_task()->pageins++;
+			atomic_fetch_add(&current_task()->pageins, 1);
 
 			if ((rc = memory_object_data_request(object->pager,
 				object->pager_request,
@@ -737,7 +738,7 @@ vm_fault_return_t vm_fault_page(
 			vm_page_zero_fill(m);
 			vm_stat_sample(SAMPLED_PC_VM_ZFILL_FAULTS);
 			vm_stat.zero_fill_count++;
-			current_task()->zero_fills++;
+			atomic_fetch_add(&current_task()->zero_fills, 1);
 			vm_object_lock(object);
 			pmap_clear_modify(m->phys_addr);
 			break;
@@ -851,7 +852,7 @@ vm_fault_return_t vm_fault_page(
 
 			vm_stat.cow_faults++;
 			vm_stat_sample(SAMPLED_PC_VM_COW_FAULTS);
-			current_task()->cow_faults++;
+			atomic_fetch_add(&current_task()->cow_faults, 1);
 			object = first_object;
 			offset = first_offset;
 
@@ -1630,8 +1631,8 @@ kern_return_t vm_fault_wire_fast(
 	vm_page_t		m;
 	vm_prot_t		prot;
 
-	vm_stat.faults++;		/* needs lock XXX */
-	current_task()->faults++;
+	vm_stat.faults++;		/* vm_stat needs lock XXX; per-task is atomic */
+	atomic_fetch_add(&current_task()->faults, 1);
 /*
  *	Recovery actions
  */
