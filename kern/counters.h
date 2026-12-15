@@ -107,6 +107,8 @@ extern mach_counter_t c_pv_eoi_misses;
 extern mach_counter_t c_invoke_state_wakeups;
 extern mach_counter_t c_port_dealloc_fast;
 extern mach_counter_t c_port_dealloc_slow;
+extern mach_counter_t c_self_copyout_fast;
+extern mach_counter_t c_self_copyout_slow;
 #endif	/* MACH_COUNTERS */
 
 #endif	/* _KERN_COUNTERS_ */

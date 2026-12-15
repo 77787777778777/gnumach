@@ -36,6 +36,7 @@
 #include <mach/task_special_ports.h>
 #include <mach/thread_special_ports.h>
 #include <vm/vm_kern.h>
+#include <kern/counters.h>
 #include <kern/debug.h>
 #include <kern/kalloc.h>
 #include <kern/task.h>
@@ -513,12 +514,168 @@ retrieve_thread_exception(thread)
  *		or other errors.
  */
 
+/*
+ *	Routine:	self_copyout_send
+ *	Purpose:
+ *		Inline the common mach_task_self / mach_thread_self path:
+ *		prefetch a naked send right on the non-interposed self
+ *		port, then copy it out under the space write lock exactly
+ *		as ipc_right_copyout does for MACH_MSG_TYPE_PORT_SEND.
+ *		This skips the generic ipc_object_copyout reverse walk,
+ *		which always misses for kernel-special self ports.
+ *
+ *		Falls back to ipc_port_copyout_send whenever the port is
+ *		interposed, dead, would overflow urefs, would drop the
+ *		last kernel send right, or the space is inactive.
+ *	Conditions:
+ *		The task/thread lock is held; nothing else locked.
+ *		Returns the user name, or MACH_PORT_NULL to fall back.
+ */
+
+static mach_port_name_t
+self_copyout_send(
+	ipc_port_t	self_port,
+	ipc_port_t	sself_port,
+	ipc_space_t	space)
+{
+	ipc_port_t port;
+	mach_port_name_t name;
+	ipc_entry_t entry;
+	ipc_entry_bits_t bits;
+	kern_return_t kr;
+
+	assert(IP_VALID(self_port));
+	assert(IP_VALID(sself_port));
+
+	if (self_port != sself_port)
+		return MACH_PORT_NULL;	/* interposed: generic path */
+
+	/* Prefetch a naked send right, mirroring ipc_port_make_send.
+	 * The self port may have ip_srights == 0 before this (only
+	 * make_send's ref exists initially), so no >0 precondition
+	 * applies here. */
+	ip_lock(self_port);
+	if (!ip_active(self_port)) {
+		ip_unlock(self_port);
+		return MACH_PORT_NULL;	/* dead: generic path */
+	}
+	ip_reference(self_port);
+	self_port->ip_srights++;
+	port = self_port;
+	ip_unlock(self_port);
+
+	is_write_lock(space);
+	if (!space->is_active) {
+		is_write_unlock(space);
+		ipc_port_release_send(port);
+		return MACH_PORT_NULL;
+	}
+
+	/* Mirror ipc_object_copyout_assume_locked: reuse the existing
+	 * SEND entry via the reverse map when one exists (the common
+	 * case after the first copyout), otherwise allocate fresh.
+	 * Always allocating fresh would leak ip_srights (one per call
+	 * with no matching uref consolidation) and corrupt later
+	 * mach_msg accounting. */
+	entry = ipc_reverse_lookup(space, (ipc_object_t) port);
+	if (entry != IE_NULL) {
+		bits = entry->ie_bits;
+		assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_SEND);
+		assert(entry->ie_object == (ipc_object_t) port);
+		name = entry->ie_name;
+
+		ip_lock(port);
+		if (!ip_active(port)) {
+			ip_unlock(port);
+			is_write_unlock(space);
+			ipc_port_release_send(port);
+			return MACH_PORT_NULL;
+		}
+		/* Every other ip_srights-- site checks for the
+		 * transition to zero and fires a pending no-senders
+		 * notification.  The prefetch above makes srights > 1
+		 * here in practice (the itk_sself naked right always
+		 * contributes one), but keep the guard explicit so a
+		 * future srights-accounting change cannot silently
+		 * skip the notification. */
+		if (port->ip_srights <= 1 ||
+		    IE_BITS_UREFS(bits) + 1 >= MACH_PORT_UREFS_MAX) {
+			ip_unlock(port);
+			is_write_unlock(space);
+			ipc_port_release_send(port);
+			return MACH_PORT_NULL; /* generic pegs/overflows */
+		}
+		/* Consume the prefetched naked right into urefs,
+		 * mirroring ipc_right_copyout's existing-SEND branch. */
+		port->ip_srights--;
+		ip_release(port);
+		ip_unlock(port);
+		entry->ie_bits = bits + 1;
+
+		is_write_unlock(space);
+		counter(c_self_copyout_fast++);
+		return name;
+	}
+
+	kr = ipc_entry_alloc(space, &name, &entry);
+	if (kr != KERN_SUCCESS) {
+		is_write_unlock(space);
+		ipc_port_release_send(port);
+		/* Entry allocation failed (no space / no memory) or
+		 * the space died: the generic path owns the error
+		 * mapping, so fall back. */
+		return MACH_PORT_NULL;
+	}
+	/* entry is fresh: type NONE, object NULL (ipc_entry_alloc
+	 * only returns fresh entries under the write lock). */
+
+	ip_lock(port);
+	if (!ip_active(port)) {
+		ip_unlock(port);
+		entry->ie_object = IO_NULL;
+		ipc_entry_dealloc(space, name, entry);
+		is_write_unlock(space);
+		ipc_port_release_send(port);
+		return MACH_PORT_NULL;
+	}
+
+	bits = entry->ie_bits;
+	assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_NONE);
+	assert(port->ip_srights > 0);
+
+	/* Transfer the naked send right to the entry, mirroring
+	 * ipc_right_copyout's fresh-entry SEND branch: the prefetched
+	 * ref/sright pair moves to the entry unchanged (the generic
+	 * fresh branch touches neither counter), so only the lock is
+	 * dropped here. */
+	entry->ie_object = (ipc_object_t) port;
+	ip_unlock(port);
+
+	entry->ie_name = name;
+	ipc_reverse_insert(space, (ipc_object_t) port, entry);
+	entry->ie_bits = bits | (MACH_PORT_TYPE_SEND | 1);
+
+	is_write_unlock(space);
+	counter(c_self_copyout_fast++);
+	return name;
+}
+
 mach_port_name_t
 mach_task_self(void)
 {
 	task_t task = current_task();
 	ipc_port_t sright;
+	mach_port_name_t name;
 
+	itk_lock(task);
+	assert(task->itk_self != IP_NULL);
+	name = self_copyout_send(task->itk_self, task->itk_sself,
+				 task->itk_space);
+	itk_unlock(task);
+	if (name != MACH_PORT_NULL)
+		return name;
+
+	counter(c_self_copyout_slow++);
 	sright = retrieve_task_self_fast(task);
 	return ipc_port_copyout_send(sright, task->itk_space);
 }
@@ -540,7 +697,17 @@ mach_thread_self(void)
 	thread_t thread = current_thread();
 	task_t task = thread->task;
 	ipc_port_t sright;
+	mach_port_name_t name;
 
+	ith_lock(thread);
+	assert(thread->ith_self != IP_NULL);
+	name = self_copyout_send(thread->ith_self, thread->ith_sself,
+				 task->itk_space);
+	ith_unlock(thread);
+	if (name != MACH_PORT_NULL)
+		return name;
+
+	counter(c_self_copyout_slow++);
 	sright = retrieve_thread_self_fast(thread);
 	return ipc_port_copyout_send(sright, task->itk_space);
 }
