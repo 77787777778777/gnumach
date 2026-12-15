@@ -21,6 +21,9 @@
 #include <i386/apic.h>
 #include <mach/boolean.h>
 #include <i386/cpu.h>
+#include <i386/smp.h>
+#include <kern/processor.h>
+#include <i386/percpu.h>
 #include <i386at/idt.h>
 #include <string.h>
 #include <vm/vm_kern.h>
@@ -405,11 +408,45 @@ lapic_setup(void)
     lapic->error_status.r = 0;
 
     cpu_intr_restore(flags);
+
+    /* Register PV EOI for this CPU now that its LAPIC is live.
+     * pv_eoi_detect() (a no-op after the first call) covers UP
+     * kernels where smp_init() never runs; pv_eoi_init_cpu() is
+     * itself a no-op without the KVM feature. */
+    pv_eoi_detect();
+    pv_eoi_init_cpu();
 }
 
 void
 lapic_eoi(void)
 {
+    /* KVM PV EOI: the host set KVM_PV_EOI_BIT in this CPU's
+     * pv_eoi word when it delivered the interrupt we are
+     * acknowledging. Clearing the bit completes the EOI without
+     * the LAPIC MMIO write (and its VM exit). The test-and-clear
+     * must be atomic with respect to the host setting the bit
+     * again for the next interrupt, hence the locked btr; a
+     * plain load-and-store could lose a delivery that lands
+     * between the two. Falls through to the MMIO EOI whenever
+     * PV EOI is off or the bit was not set (interrupt delivered
+     * before registration, or a spurious call). The host only
+     * sets the bit when it is safe (single ISR bit, no IRR
+     * pending, vector not handled by the IOAPIC), so nested
+     * interrupts and IOAPIC-bound vectors always take the MMIO
+     * path below; no nesting guard is needed on this side. */
+    if (pv_eoi_enabled)
+        {
+            volatile unsigned long *word = percpu_ptr(unsigned long, pv_eoi);
+            unsigned long was_set;
+
+            asm volatile("lock btr %2, %1; setc %b0"
+                         : "=q" (was_set), "+m" (*word)
+                         : "n" (KVM_PV_EOI_BIT)
+                         : "cc", "memory");
+            if (was_set)
+                return;
+        }
+
     lapic->eoi.r = 0;
 }
 

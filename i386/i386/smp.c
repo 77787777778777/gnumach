@@ -21,6 +21,10 @@
 #include <string.h>
 #include <i386/apic.h>
 #include <i386/smp.h>
+#include <i386/msr.h>
+#include <kern/processor.h>
+#include <i386/percpu.h>
+#include <intel/pmap.h>
 #include <i386/cpu.h>
 #include <i386/pio.h>
 #include <i386/pit.h>
@@ -38,6 +42,58 @@
 /* Set to TRUE if the hypervisor advertises KVM_FEATURE_PV_UNHALT,
  * meaning paravirtualized spinlocks are supported.  Detected in smp_init(). */
 boolean_t pv_spinlock_enabled = FALSE;
+
+/* Set to TRUE if the hypervisor advertises KVM_FEATURE_PV_EOI,
+ * meaning paravirtualized EOI is supported.  Detected in smp_init(). */
+boolean_t pv_eoi_enabled = FALSE;
+static boolean_t pv_eoi_detected = FALSE;
+
+/* Detect PV EOI support from CPUID leaf 0x40000001, EAX bit 6
+ * (KVM_FEATURE_PV_EOI). Called from smp_init() on SMP kernels
+ * and from lapic_setup() on UP kernels, where smp_init() never
+ * runs; the guard makes repeat calls harmless. */
+void
+pv_eoi_detect(void)
+{
+    uint32_t eax, ebx, ecx, edx;
+
+    if (pv_eoi_detected)
+        return;
+    pv_eoi_detected = TRUE;
+
+    eax = 0x40000001;
+    ecx = 0;
+    cpuid(eax, ebx, ecx, edx);
+    pv_eoi_enabled = (eax & KVM_FEATURE_PV_EOI) ? TRUE : FALSE;
+}
+
+/* Register this CPU's pv_eoi word with the hypervisor.
+ *
+ * The word's physical address plus the enabled bit go through
+ * MSR_KVM_PV_EOI_EN; the host then sets bit 0 of the word on
+ * interrupt delivery and lapic_eoi() clears it to acknowledge
+ * without an MMIO write. Registration is per-CPU because the
+ * host only ever touches the word of the CPU it delivered to.
+ * A no-op when PV EOI is absent: lapic_eoi() then always takes
+ * the MMIO path. The word must be cleared before registering,
+ * since a stale set bit would swallow the first real EOI. */
+void
+pv_eoi_init_cpu(void)
+{
+    volatile unsigned long *word;
+
+    if (!pv_eoi_enabled)
+        return;
+
+    word = percpu_ptr(unsigned long, pv_eoi);
+    *word = 0;
+    /* _kvtophys (direct-map subtraction) not kvtophys(): this
+     * runs from lapic_setup() during early boot, before the
+     * kernel pmap walk in kvtophys() is safe on UP; kvmclock
+     * registers its struct the same way. */
+    wrmsr(MSR_KVM_PV_EOI_EN,
+          (uint64_t)_kvtophys((vm_offset_t)word) | 1 /* KVM_MSR_ENABLED */);
+}
 
 /*
  * smp_data_init: initialize smp_data structure
@@ -288,14 +344,16 @@ int smp_init(void)
 {
     uint32_t eax, ebx, ecx, edx;
 
-    /* Detect KVM paravirtualized spinlock support:
-     * CPUID leaf 0x40000001, EBX bit 7 (KVM_FEATURE_PV_UNHALT).
+    /* Detect KVM paravirtualized spinlock and EOI support:
+     * CPUID leaf 0x40000001, EBX bit 7 (KVM_FEATURE_PV_UNHALT)
+     * and EAX bit 6 (KVM_FEATURE_PV_EOI).
      * Must be called before any AP starts so pv_spinlock_enabled
      * is set before lock contention between CPUs can occur. */
     eax = 0x40000001;
     ecx = 0;
     cpuid(eax, ebx, ecx, edx);
     pv_spinlock_enabled = (ebx & KVM_FEATURE_PV_UNHALT) ? TRUE : FALSE;
+    pv_eoi_detect();
 
     smp_data_init();
 

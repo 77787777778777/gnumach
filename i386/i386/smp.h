@@ -48,4 +48,26 @@ int smp_startup_cpus(unsigned bsp_apic_id, phys_addr_t start_eip);
 #define KVM_FEATURE_PV_UNHALT	(1 << 7)	/* CPUID 0x40000001, EBX bit 7 */
 extern boolean_t pv_spinlock_enabled;
 
+/* KVM paravirtualized EOI support.
+ *
+ * KVM exposes KVM_FEATURE_PV_EOI (bit 6 of EAX in CPUID leaf
+ * 0x40000001). When enabled, each CPU registers the physical
+ * address of its percpu.pv_eoi word through MSR_KVM_PV_EOI_EN;
+ * the host sets bit 0 of the word on interrupt delivery, and
+ * lapic_eoi() clears the bit to acknowledge without an MMIO
+ * write (and the VM exit that write causes). The guest must
+ * fall back to the MMIO EOI whenever the bit is clear. */
+#define KVM_FEATURE_PV_EOI	(1 << 6)	/* CPUID 0x40000001, EAX bit 6 */
+#define KVM_PV_EOI_BIT		0
+extern boolean_t pv_eoi_enabled;
+
+/* Detect PV EOI support from CPUID leaf 0x40000001. Called from
+ * smp_init() on SMP kernels and from lapic_setup() on UP kernels
+ * (where smp_init() never runs). Safe to call more than once. */
+void pv_eoi_detect(void);
+
+/* Register this CPU's pv_eoi word with the host. Called once per
+ * CPU after APIC setup; a no-op when the feature is absent. */
+void pv_eoi_init_cpu(void);
+
 #endif
