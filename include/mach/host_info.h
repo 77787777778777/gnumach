@@ -147,6 +147,12 @@ struct host_counters_info {
 	 * mach_reply_port inline allocation hits and fallbacks. */
 	integer_t	port_alloc_fast;
 	integer_t	port_alloc_slow;
+	/* Appended after alloc slots: mach_port_type and
+	 * mach_port_get_refs read-lock fast-path hits/fallbacks. */
+	integer_t	port_type_fast;
+	integer_t	port_type_slow;
+	integer_t	port_get_refs_fast;
+	integer_t	port_get_refs_slow;
 };
 
 typedef	struct host_counters_info	host_counters_info_data_t;

@@ -58,6 +58,32 @@
 #include <ipc/mach_port.h>
 #include <ipc/mach_port.server.h>
 
+/*
+ *	Routine:	ipc_port_is_live
+ *	Purpose:
+ *		Test whether a port is still active without blocking.
+ *		Used by the mach_port_type / mach_port_get_refs read-lock
+ *		fast paths: a live SEND port answers from ie_bits alone,
+ *		while a dead one must fall back so the generic path can
+ *		convert the entry to a dead name under the write lock.
+ *	Conditions:
+ *		The space must be read- or write-locked.  Only the port
+ *		lock is try-acquired (space-then-port order, as generic);
+ *		failure to acquire it reports not-live (fallback).
+ */
+
+static boolean_t
+ipc_port_is_live(ipc_port_t port)
+{
+	boolean_t live;
+
+	assert(port != IP_NULL);
+	if (!ip_lock_try(port))
+		return FALSE;
+	live = ip_active(port);
+	ip_unlock(port);
+	return live;
+}
 
 /*
  *	Routine:	mach_port_names_helper
@@ -330,10 +356,46 @@ mach_port_type(
 	mach_port_urefs_t urefs;
 	ipc_entry_t entry;
 	kern_return_t kr;
+	ipc_entry_bits_t bits;
+	mach_port_type_t etype;
 
 	if (space == IS_NULL)
 		return KERN_INVALID_TASK;
 
+	/* Read-lock fast path.  Hurd polls mach_port_type in
+	 * dead-name and server loops, and the generic path pays a
+	 * space write lock plus an out-of-line ipc_right_info call
+	 * for what is usually a pure read of ie_bits.
+	 *
+	 * Non-SEND entries are fully determined by ie_bits.  SEND /
+	 * SEND_ONCE entries additionally need the dead-port check:
+	 * ipc_right_check may convert a dead SEND entry to a dead
+	 * name, which requires the write lock, so a dead port (or a
+	 * port we cannot lock-test) falls back below.  A live SEND
+	 * port answers directly from ie_bits, mirroring
+	 * ipc_right_info's live branch. */
+	is_read_lock(space);
+	if (space->is_active &&
+	    (entry = ipc_entry_lookup(space, name)) != IE_NULL) {
+		bits = entry->ie_bits;
+		etype = IE_BITS_TYPE(bits);
+		if ((etype & MACH_PORT_TYPE_SEND_RIGHTS) == 0 ||
+		    ipc_port_is_live((ipc_port_t) entry->ie_object)) {
+			mach_port_type_t type = etype;
+
+			if (entry->ie_request != 0)
+				type |= MACH_PORT_TYPE_DNREQUEST;
+			if (bits & IE_BITS_MAREQUEST)
+				type |= MACH_PORT_TYPE_MAREQUEST;
+			*typep = type;
+			is_read_unlock(space);
+			counter(c_port_type_fast++);
+			return KERN_SUCCESS;
+		}
+	}
+	is_read_unlock(space);
+
+	counter(c_port_type_slow++);
 	kr = ipc_right_lookup_write(space, name, &entry);
 	if (kr != KERN_SUCCESS)
 		return kr;
@@ -708,6 +770,46 @@ mach_port_get_refs(
 	if (right >= MACH_PORT_RIGHT_NUMBER)
 		return KERN_INVALID_VALUE;
 
+	/* Read-lock fast path, mirroring mach_port_type: urefs come
+	 * straight from ie_bits.  SEND / SEND_ONCE queries need a
+	 * live port (dead ones convert under the write lock); a
+	 * mismatched queried right answers 0 without the liveness
+	 * test, since it does not depend on port liveness. */
+	is_read_lock(space);
+	if (space->is_active &&
+	    (entry = ipc_entry_lookup(space, name)) != IE_NULL) {
+		ipc_entry_bits_t bits = entry->ie_bits;
+		mach_port_type_t etype = IE_BITS_TYPE(bits);
+
+		if ((etype & MACH_PORT_TYPE(right)) == 0 ||
+		    (etype & MACH_PORT_TYPE_SEND_RIGHTS) == 0 ||
+		    ipc_port_is_live((ipc_port_t) entry->ie_object)) {
+			if (etype & MACH_PORT_TYPE(right))
+				switch (right) {
+				    case MACH_PORT_RIGHT_SEND_ONCE:
+				    case MACH_PORT_RIGHT_PORT_SET:
+				    case MACH_PORT_RIGHT_RECEIVE:
+					*urefsp = 1;
+					break;
+
+				    case MACH_PORT_RIGHT_DEAD_NAME:
+				    case MACH_PORT_RIGHT_SEND:
+					*urefsp = IE_BITS_UREFS(bits);
+					break;
+
+				    default:
+					panic("mach_port_get_refs: strange rights");
+				}
+			else
+				*urefsp = 0;
+			is_read_unlock(space);
+			counter(c_port_get_refs_fast++);
+			return KERN_SUCCESS;
+		}
+	}
+	is_read_unlock(space);
+
+	counter(c_port_get_refs_slow++);
 	kr = ipc_right_lookup_write(space, name, &entry);
 	if (kr != KERN_SUCCESS)
 		return kr;

@@ -88,4 +88,8 @@ mach_counter_t c_self_copyout_fast = 0;
 mach_counter_t c_self_copyout_slow = 0;
 mach_counter_t c_port_alloc_fast = 0;
 mach_counter_t c_port_alloc_slow = 0;
+mach_counter_t c_port_type_fast = 0;
+mach_counter_t c_port_type_slow = 0;
+mach_counter_t c_port_get_refs_fast = 0;
+mach_counter_t c_port_get_refs_slow = 0;
 #endif	/* MACH_COUNTERS */
