@@ -36,6 +36,7 @@
  *	Exported kernel calls.  See mach/mach_port.defs.
  */
 
+#include <kern/counters.h>
 #include <kern/debug.h>
 #include <kern/printf.h>
 #include <mach/port.h>
@@ -583,21 +584,91 @@ mach_port_deallocate(
 {
 	ipc_entry_t entry;
 	kern_return_t kr;
+	ipc_entry_bits_t bits;
 
 	if (space == IS_NULL)
 		return KERN_INVALID_TASK;
 
-	kr = ipc_right_lookup_write(space, name, &entry);
-	if (kr != KERN_SUCCESS) {
-		if (MACH_PORT_NAME_VALID (name) && space == current_space()) {
+	/* Inline ipc_right_lookup_common (write-locked) and the common
+	 * ipc_right_dealloc SEND cases, so the hot path stays in this
+	 * function.  Hurd tasks allocate and deallocate send rights at a
+	 * high rate (task/thread self rights, temporary rights in RPCs),
+	 * and the generic path pays two out-of-line calls plus a port
+	 * lock in ipc_right_check even when only a counter decrements
+	 * or the entry is torn down with no pending notifications.
+	 *
+	 * The fast path mirrors the MACH_PORT_TYPE_SEND branches in
+	 * ipc_right_dealloc under the same write lock the generic path
+	 * holds, with the notification preconditions made explicit:
+	 * no msg-accepted request (IE_BITS_MAREQUEST) and no pending
+	 * port-deleted request (ie_request clear), so dncancel yields
+	 * nothing.  The port activity test is essential even for
+	 * urefs > 1: ipc_right_check converts a dead port's SEND entry
+	 * to a dead name, and port death only requires the port lock,
+	 * so the check must run under ip_lock, not just on ie_bits.
+	 * With the last user reference, the teardown additionally
+	 * needs an empty no-senders backstop when ip_srights reaches
+	 * zero; a pending nsrequest falls back to the generic path.
+	 * Dead ports and all other right types fall back with the
+	 * space still write-locked. */
+	is_write_lock(space);
+	if (!space->is_active) {
+		is_write_unlock(space);
+		return KERN_INVALID_TASK;
+	}
+
+	entry = ipc_entry_lookup(space, name);
+	if (entry == IE_NULL) {
+		is_write_unlock(space);
+		if (MACH_PORT_NAME_VALID(name) && space == current_space()) {
 			printf("task %.*s deallocating a bogus port %lu, most probably a bug.\n", (int) sizeof current_task()->name, current_task()->name, (unsigned long) name);
 			if (mach_port_deallocate_debug)
 				SoftDebugger("mach_port_deallocate");
 		}
-		return kr;
+		return KERN_INVALID_NAME;
 	}
-	/* space is write-locked */
+	/* space is write-locked and active */
 
+	bits = entry->ie_bits;
+	if (IE_BITS_TYPE(bits) == MACH_PORT_TYPE_SEND &&
+	    IE_BITS_UREFS(bits) > 0 &&
+	    (bits & IE_BITS_MAREQUEST) == 0 &&
+	    entry->ie_request == 0) {
+		ipc_port_t port = (ipc_port_t) entry->ie_object;
+
+		assert(port != IP_NULL);
+		ip_lock(port);
+		if (ip_active(port)) {
+			assert(port->ip_srights > 0);
+			if (IE_BITS_UREFS(bits) > 1) {
+				entry->ie_bits = bits - 1; /* decrement urefs */
+				ip_unlock(port);
+				is_write_unlock(space);
+				counter(c_port_dealloc_fast++);
+				return KERN_SUCCESS;
+			}
+			/* Last user reference: tear the entry down
+			 * inline, mirroring ipc_right_dealloc, unless
+			 * dropping the last kernel send right would
+			 * need a no-senders notification. */
+			if (!(port->ip_srights == 1 &&
+			      port->ip_nsrequest != IP_NULL)) {
+				port->ip_srights--;
+				ipc_reverse_remove(space,
+						   (ipc_object_t) port);
+				ip_release(port);
+				entry->ie_object = IO_NULL;
+				ipc_entry_dealloc(space, name, entry);
+				ip_unlock(port);
+				is_write_unlock(space);
+				counter(c_port_dealloc_fast++);
+				return KERN_SUCCESS;
+			}
+		}
+		ip_unlock(port);
+	}
+
+	counter(c_port_dealloc_slow++);
 	kr = ipc_right_dealloc(space, name, entry); /* unlocks space */
 	return kr;
 }
