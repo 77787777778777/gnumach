@@ -208,7 +208,7 @@ void vm_map_setup(
 	map->size_max_limit = (~0UL);
 	vm_map_lock_init(map);
 	simple_lock_init(&map->ref_lock);
-	simple_lock_init(&map->hint_lock);
+	/* hint_lock: gone, hint is an atomic pointer (see SAVE_HINT) */
 }
 
 /*
@@ -617,13 +617,20 @@ void vm_map_deallocate(vm_map_t map)
  *	SAVE_HINT:
  *
  *	Saves the specified entry as the hint for
- *	future lookups.  Performs necessary interlocks.
+ *	future lookups.  Lock-free: the hint is only a cached entry
+ *	pointer, revalidated against vme_start/vme_end by readers
+ *	holding the map lock (vm_map_lookup_entry, vm_map_lookup).
+ *	A writer therefore never needs to exclude readers; a stale
+ *	hint merely misses the fast path and falls back to the tree.
+ *	All SAVE_HINT callers already hold the map write lock, so the
+ *	pointer is published while the entry tree is stable; the
+ *	atomic store keeps lock-free readers from tearing or racing
+ *	UB against it on SMP.  Removed hint_lock also stops ref_count
+ *	/hint cache-line bouncing on every lookup.
  */
 #define	SAVE_HINT(map,value) \
 	MACRO_BEGIN \
-		simple_lock(&(map)->hint_lock); \
-		(map)->hint = (value); \
-		simple_unlock(&(map)->hint_lock); \
+		atomic_store(&(map)->hint, (value)); \
 	MACRO_END
 
 /*
@@ -647,11 +654,11 @@ boolean_t vm_map_lookup_entry(
 	/*
 	 *	First, make a quick check to see if we are already
 	 *	looking at the entry we want (which is often the case).
+	 *	Lock-free load: callers hold the map lock, so a stale
+	 *	hint only misses this fast path (see SAVE_HINT).
 	 */
 
-	simple_lock(&map->hint_lock);
-	hint = map->hint;
-	simple_unlock(&map->hint_lock);
+	hint = atomic_load(&map->hint);
 
 	if ((hint != vm_map_to_entry(map)) && (address >= hint->vme_start)) {
 		if (address < hint->vme_end) {
@@ -2139,6 +2146,16 @@ void vm_map_entry_delete(
 		vm_map_deallocate(entry->object.sub_map);
 	else
 	 	vm_object_deallocate(entry->object.vm_object);
+
+	/*
+	 *	Reset the hint before unlink/dispose frees the entry:
+	 *	readers load it lock-free, so leaving a disposed entry
+	 *	cached would hand them freed slab memory to dereference.
+	 *	Callers hold the write lock here, so no reader can be
+	 *	mid-validation against this entry.
+	 */
+	if (atomic_load(&map->hint) == entry)
+		SAVE_HINT(map, entry->vme_prev);
 
 	vm_map_entry_unlink(map, entry);
 	map->size -= size;
@@ -4839,9 +4856,7 @@ kern_return_t vm_map_lookup(
 	 *	full blown lookup routine.
 	 */
 
-	simple_lock(&map->hint_lock);
-	entry = map->hint;
-	simple_unlock(&map->hint_lock);
+	entry = atomic_load(&map->hint);
 
 	if ((entry == vm_map_to_entry(map)) ||
 	    (vaddr < entry->vme_start) || (vaddr >= entry->vme_end)) {
@@ -5234,7 +5249,7 @@ vm_map_coalesce_entry(
 	/*
 	 *	Update the hints.
 	 */
-	if (map->hint == entry)
+	if (atomic_load(&map->hint) == entry)
 		SAVE_HINT(map, prev);
 	if (map->first_free == entry)
 		map->first_free = prev;

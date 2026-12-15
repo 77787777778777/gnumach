@@ -65,4 +65,9 @@
 #define atomic_load(ptr) \
   __atomic_load_n ((ptr), __ATOMIC_RELAXED)
 
+/* Atomically store VAL to *PTR.  Relaxed ordering suffices for
+ * hint/cached pointers whose readers revalidate under a lock. */
+#define atomic_store(ptr, val) \
+  __atomic_store_n ((ptr), (val), __ATOMIC_RELAXED)
+
 #endif

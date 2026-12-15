@@ -188,8 +188,13 @@ struct vm_map {
 	vm_size_t		size_none;	/* none protection size */
 	int			ref_count;	/* Reference count */
 	decl_simple_lock_data(,	ref_lock);	/* Lock for ref_count field */
-	vm_map_entry_t		hint;		/* hint for quick lookups */
-	decl_simple_lock_data(,	hint_lock);	/* lock for hint storage */
+	vm_map_entry_t		hint;		/* hint for quick lookups;
+						 * atomic load/store only:
+						 * readers revalidate the range
+						 * under the map lock, so a stale
+						 * or torn hint only costs a
+						 * missed fast path, never a
+						 * wrong entry (vm_map.c) */
 	vm_map_entry_t		first_free;	/* First free space hint */
 
 	/* Flags */
