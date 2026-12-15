@@ -109,6 +109,8 @@ extern mach_counter_t c_port_dealloc_fast;
 extern mach_counter_t c_port_dealloc_slow;
 extern mach_counter_t c_self_copyout_fast;
 extern mach_counter_t c_self_copyout_slow;
+extern mach_counter_t c_port_alloc_fast;
+extern mach_counter_t c_port_alloc_slow;
 #endif	/* MACH_COUNTERS */
 
 #endif	/* _KERN_COUNTERS_ */

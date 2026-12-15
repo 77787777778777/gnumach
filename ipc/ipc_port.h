@@ -268,6 +268,9 @@ extern kern_return_t
 ipc_port_alloc(ipc_space_t, mach_port_name_t *, ipc_port_t *);
 
 extern kern_return_t
+ipc_port_alloc_fast(ipc_space_t, mach_port_name_t *, ipc_port_t *);
+
+extern kern_return_t
 ipc_port_alloc_name(ipc_space_t, mach_port_name_t, ipc_port_t *);
 
 extern void
