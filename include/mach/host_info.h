@@ -132,6 +132,9 @@ struct host_counters_info {
 	 * own build's count and returns the full current count. */
 	integer_t	pv_eoi_hits;
 	integer_t	pv_eoi_misses;
+	/* Appended after PV EOI slots: thread_invoke TH_EV_STATE wakeups
+	 * that found a waiter and took the full wakeup fallback. */
+	integer_t	invoke_state_wakeups;
 };
 
 typedef	struct host_counters_info	host_counters_info_data_t;

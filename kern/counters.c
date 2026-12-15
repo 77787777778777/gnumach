@@ -81,4 +81,5 @@ mach_counter_t c_swapin_thread_block = 0;
 mach_counter_t c_action_thread_block = 0;
 mach_counter_t c_pv_eoi_hits = 0;
 mach_counter_t c_pv_eoi_misses = 0;
+mach_counter_t c_invoke_state_wakeups = 0;
 #endif	/* MACH_COUNTERS */
