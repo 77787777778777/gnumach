@@ -102,6 +102,58 @@ static inline int copyout_port(const mach_port_t *kaddr, mach_port_name_t *uaddr
 #endif /* __LP64__ */
 }
 
+/*
+ * Bulk helpers for out-of-line port arrays: one faulting copy of the
+ * narrow user array, widened/narrowed in kernel memory.  copyin widens
+ * in place backwards (element i: 4*i -> 8*i), which is safe only
+ * because the narrow array sits at the head of the destination.
+ */
+
+static inline int copyin_ports(const mach_port_name_t *uaddr, mach_port_t *kaddr, natural_t number)
+{
+#ifdef __LP64__
+  if (number == 0)
+    return 0;
+  if (copyin(uaddr, kaddr, sizeof(mach_port_name_t) * number))
+    return 1;
+  for (natural_t i = number; i != 0; i--)
+    kaddr[i - 1] = ((mach_port_name_t *)kaddr)[i - 1];
+  return 0;
+#else /* __LP64__ */
+  return copyin(uaddr, kaddr, sizeof(mach_port_t) * number);
+#endif /* __LP64__ */
+}
+
+/*
+ * Narrow into a stack buffer for one bulk copy-out; larger arrays fall
+ * back to per-element copies to bound kernel stack use.
+ */
+#define COPYOUT_PORTS_STACK_MAX 64
+
+static inline int copyout_ports(const mach_port_t *kaddr, mach_port_name_t *uaddr, natural_t number)
+{
+#ifdef __LP64__
+  if (number <= COPYOUT_PORTS_STACK_MAX)
+    {
+      mach_port_name_t tmp[COPYOUT_PORTS_STACK_MAX];
+      natural_t i;
+      for (i = 0; i < number; i++)
+        tmp[i] = (mach_port_name_t)kaddr[i];
+      return copyout(tmp, uaddr, sizeof(mach_port_name_t) * number);
+    }
+  else
+    {
+      natural_t i;
+      for (i = 0; i < number; i++)
+        if (copyout_port(kaddr + i, uaddr + i))
+          return 1;
+      return 0;
+    }
+#else /* __LP64__ */
+  return copyout(kaddr, uaddr, sizeof(mach_port_t) * number);
+#endif /* __LP64__ */
+}
+
 #if defined(__LP64__) && defined(USER32)
 /* For 32 bit userland, kernel and user land messages are not the same size. */
 size_t msg_usize(const mach_msg_header_t *kmsg);

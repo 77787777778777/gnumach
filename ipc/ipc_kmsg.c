@@ -1422,13 +1422,12 @@ ipc_kmsg_copyin_body(
 
 					if (user_length != length)
 					{
-						mach_port_name_t *src = (mach_port_name_t*)addr;
-						mach_port_t *dst = (mach_port_t*)data;
-						for (int i=0; i<number; i++) {
-							if (copyin_port(src + i, dst + i)) {
-								kfree(data, length);
-								goto invalid_memory;
-							}
+						/* One bulk faulting copy, then widen
+						 * in place (see copyin_ports). */
+						if (copyin_ports((mach_port_name_t*)addr,
+								 (mach_port_t*)data, number)) {
+							kfree(data, length);
+							goto invalid_memory;
 						}
 					} else if (copyinmap(map, (char *) addr,
 						      (char *) data, length)) {
@@ -2479,13 +2478,12 @@ ipc_kmsg_copyout_body(
 				/* copyout to memory allocated above */
 
 				if (sizeof(mach_port_name_t) != sizeof(mach_port_t)) {
-					mach_port_t *src = (mach_port_t*)data;
-					mach_port_name_t *dst = (mach_port_name_t*)addr;
-					for (int i=0; i<number; i++) {
-						if (copyout_port(src + i, dst + i)) {
-							kr = KERN_FAILURE;
-							goto vm_copyout_failure;
-						}
+					/* Narrow in kernel memory, then one
+					 * bulk faulting copy out. */
+					if (copyout_ports((mach_port_t*)data,
+							  (mach_port_name_t*)addr, number)) {
+						kr = KERN_FAILURE;
+						goto vm_copyout_failure;
 					}
 				} else {
 					(void) copyoutmap(map, (char *) data,
