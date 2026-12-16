@@ -59,6 +59,15 @@ def_simple_lock_irq_data(static, intr_lock)
  * notification cannot mask a shared irq line forever.  */
 #define STALE_UNACKED_SWEEPS 5
 
+/* Retry interval for notifications whose send failed (e.g. ikm_alloc
+ * under kmsg pool pressure), in ticks. The delivery loop retries
+ * in-place while counts remain, so without a sleep bound a failed
+ * send would busy-spin intr_thread against a persistently empty
+ * kmsg pool, starving the recovery sweep and every other delivery.
+ * One tick (~10 ms at hz=100) bounds the spin while still retrying
+ * orders of magnitude sooner than the hz-tick idle wake. */
+#define INTR_RETRY_TICKS 1
+
 queue_head_t main_intr_queue;
 static boolean_t deliver_intr (int id, ipc_port_t dst_port);
 
@@ -301,8 +310,16 @@ intr_thread (void)
   for (;;)
     {
       assert_wait ((event_t) &intr_thread, FALSE);
-      /* Make sure we wake up from times to times to check for aborted processes */
-      thread_set_timeout (hz);
+      /* Wake periodically to check for aborted processes.
+       * If notifications are still pending (a send failed last pass and
+       * its counts were restored), retry promptly instead of waiting a
+       * full tick: a dropped deliver_intr otherwise stalls completions
+       * for up to hz ticks even though the pool may have refilled. The
+       * unlocked read is a hint only: a stale zero just means the hz
+       * timeout applies this pass, and queue_intr's wakeup covers
+       * arrivals in the meantime. */
+      thread_set_timeout (irqtab.tot_num_intr
+			  ? INTR_RETRY_TICKS : hz);
       spl_t s = simple_lock_irq(&intr_lock);
 
       /* Now check for interrupts */
