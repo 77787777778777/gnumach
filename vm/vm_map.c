@@ -199,14 +199,12 @@ void vm_map_setup(
 	map->first_free = vm_map_to_entry(map);
 	map->hint = vm_map_to_entry(map);
 	map->name = NULL;
-	/* TODO add to default limit the swap size */
-	if (pmap != kernel_pmap) {
-		map->size_cur_limit = vm_page_mem_size();
-		map->size_max_limit = vm_page_mem_size();
-	} else {
-		map->size_cur_limit = (~0UL);
-		map->size_max_limit = (~0UL);
-	}
+	/* Virtual memory limits are opt-in via vm_set_size_limit.  A default
+	   tied to physical memory makes RLIMIT_AS look user-imposed and
+	   rejects mappings larger than RAM, which low-RAM Hurd servers
+	   legitimately create while mapping sparse or paged address spaces.  */
+	map->size_cur_limit = (~0UL);
+	map->size_max_limit = (~0UL);
 	vm_map_lock_init(map);
 	simple_lock_init(&map->ref_lock);
 	simple_lock_init(&map->hint_lock);
