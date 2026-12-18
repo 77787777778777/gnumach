@@ -20,6 +20,7 @@
 
 #include <string.h>         /* memcmp, memcpy... */
 
+#include <stddef.h>         /* offsetof */
 #include <stdint.h> /* uint16_t, uint32_t... */
 
 #include <mach/machine.h>   /* machine_slot */
@@ -33,12 +34,78 @@
 #include <kern/debug.h>
 #include <i386/vm_param.h>  /* phystokv */
 #include <i386/apic.h>      /* lapic, ioapic... */
+#include <i386/pio.h>
 #include <i386at/acpi_parse_apic.h>
 #include <vm/vm_kern.h>
+
+#define ACPI_ADDRESS_SPACE_SYSTEM_IO	1
+#define ACPI_QEMU_CREATOR_ID		"BXPC"
+#define ACPI_FADT_SIG			"FACP"
+#define ACPI_FADT_MAX_LEN		4096
+#define ACPI_PM1_CNT_SLP_EN		(1U << 13)
+
+/*
+ * Fixed ACPI Description Table (FADT) fields needed for power-off.
+ * The layout follows ACPI 1.0 through 6.x; only fields up to
+ * X_PM1A_CNT_BLK are needed here.
+ */
+struct acpi_fadt {
+    struct acpi_dhdr header;
+    uint32_t	firmware_ctrl;
+    uint32_t	dsdt;
+    uint8_t	reserved1;
+    uint8_t	preferred_pm_profile;
+    uint16_t	sci_int;
+    uint32_t	smi_cmd;
+    uint8_t	acpi_enable;
+    uint8_t	acpi_disable;
+    uint8_t	s4bios_req;
+    uint8_t	pstate_cnt;
+    uint32_t	pm1a_evt_blk;
+    uint32_t	pm1b_evt_blk;
+    uint32_t	pm1a_cnt_blk;
+    uint32_t	pm1b_cnt_blk;
+    uint32_t	pm2_cnt_blk;
+    uint32_t	pm_tmr_blk;
+    uint32_t	gpe0_blk;
+    uint32_t	gpe1_blk;
+    uint8_t	pm1_evt_len;
+    uint8_t	pm1_cnt_len;
+    uint8_t	pm2_cnt_len;
+    uint8_t	pm_tmr_len;
+    uint8_t	gpe0_blk_len;
+    uint8_t	gpe1_blk_len;
+    uint8_t	gpe1_base;
+    uint8_t	cst_cnt;
+    uint16_t	p_lvl2_lat;
+    uint16_t	p_lvl3_lat;
+    uint16_t	flush_size;
+    uint16_t	flush_stride;
+    uint8_t	duty_offset;
+    uint8_t	duty_width;
+    uint8_t	day_alrm;
+    uint8_t	mon_alrm;
+    uint8_t	century;
+    uint16_t	iapc_boot_arch;
+    uint8_t	reserved2;
+    uint32_t	flags;
+    struct acpi_address reset_reg;
+    uint8_t	reset_value;
+    uint16_t	arm_boot_arch;
+    uint8_t	minor_version;
+    uint64_t	x_firmware_ctrl;
+    uint64_t	x_dsdt;
+    struct acpi_address x_pm1a_evt_blk;
+    struct acpi_address x_pm1b_evt_blk;
+    struct acpi_address x_pm1a_cnt_blk;
+} __attribute__((__packed__));
 
 static struct acpi_apic *apic_madt = NULL;
 unsigned lapic_addr;
 uint32_t *hpet_addr;
+
+static uint16_t acpi_pm1a_cnt_port;
+static boolean_t acpi_pm1a_cnt_valid;
 
 const char *
 acpi_error_string(int err)
@@ -331,6 +398,45 @@ acpi_get_xsdt(phys_addr_t rsdp_phys, int* acpi_xsdt_n)
 }
 
 /*
+ * acpi_visit_tables: invoke visit for each RSDT/XSDT entry until it
+ * returns TRUE or the table list is exhausted.
+ */
+typedef boolean_t (*acpi_table_visit_fn)(phys_addr_t table_addr, void *arg);
+
+static void
+acpi_visit_tables(acpi_table_visit_fn visit, void *arg)
+{
+    struct acpi_rsdt *rsdt;
+    struct acpi_xsdt *xsdt;
+    phys_addr_t sdt_base;
+    int entries, i, is_64bit = 0;
+
+    sdt_base = acpi_get_sdt_base(&is_64bit);
+    if (sdt_base == 0)
+        return;
+
+    if (!is_64bit) {
+        rsdt = acpi_get_rsdt(sdt_base, &entries);
+        if (rsdt == NULL)
+            return;
+        if (acpi_checksum((void *)rsdt, rsdt->header.length) != 0)
+            return;
+        for (i = 0; i < entries; i++)
+            if (visit(rsdt->entry[i], arg))
+                return;
+    } else {
+        xsdt = acpi_get_xsdt(sdt_base, &entries);
+        if (xsdt == NULL)
+            return;
+        if (acpi_checksum((void *)xsdt, xsdt->header.length) != 0)
+            return;
+        for (i = 0; i < entries; i++)
+            if (visit(xsdt->entry[i], arg))
+                return;
+    }
+}
+
+/*
  * acpi_map_hpet: map the HPET MMIO block when DESCR_HEADER is the
  * HPET table.  Shared by the MADT walks below and by
  * acpi_hpet_discover.
@@ -355,17 +461,18 @@ acpi_map_hpet(struct acpi_dhdr *descr_header)
  * acpi_map_hpet_entry: map one RSDT/XSDT entry header and look for
  * the HPET table in it.
  */
-static void
-acpi_map_hpet_entry(phys_addr_t table_addr)
+static boolean_t
+acpi_map_hpet_entry(phys_addr_t table_addr, void *arg)
 {
     struct acpi_dhdr *descr_header;
 
+    (void)arg;
     descr_header = (struct acpi_dhdr*) kmem_map_aligned_table(table_addr,
                     sizeof(struct acpi_dhdr), VM_PROT_READ);
-    if (descr_header == NULL)
-        return;
+    if (descr_header != NULL)
+        acpi_map_hpet(descr_header);
 
-    acpi_map_hpet(descr_header);
+    return hpet_addr != NULL;
 }
 
 /*
@@ -379,39 +486,10 @@ acpi_map_hpet_entry(phys_addr_t table_addr)
 void
 acpi_hpet_discover(void)
 {
-    struct acpi_rsdt *rsdt;
-    struct acpi_xsdt *xsdt;
-    phys_addr_t sdt_base;
-    int entries, i, is_64bit = 0;
-    uint8_t checksum;
-
     if (hpet_addr != NULL)
         return;
 
-    sdt_base = acpi_get_sdt_base(&is_64bit);
-    if (sdt_base == 0)
-        return;
-
-    if (!is_64bit) {
-        rsdt = acpi_get_rsdt(sdt_base, &entries);
-        if (rsdt == NULL)
-            return;
-        checksum = acpi_checksum((void *)rsdt, rsdt->header.length);
-        if (checksum != 0)
-            return;
-        for (i = 0; i < entries && hpet_addr == NULL; i++)
-            acpi_map_hpet_entry(rsdt->entry[i]);
-    }
-    else {
-        xsdt = acpi_get_xsdt(sdt_base, &entries);
-        if (xsdt == NULL)
-            return;
-        checksum = acpi_checksum((void *)xsdt, xsdt->header.length);
-        if (checksum != 0)
-            return;
-        for (i = 0; i < entries && hpet_addr == NULL; i++)
-            acpi_map_hpet_entry(xsdt->entry[i]);
-    }
+    acpi_visit_tables(acpi_map_hpet_entry, NULL);
 }
 
 /*
@@ -873,3 +951,108 @@ acpi_initialise (const struct multiboot2_raw_info *bi)
   else
     acpi_rsdp_verified = NULL;
 }
+
+/*
+ * acpi_map_fadt_entry: map a candidate RSDT/XSDT entry and record
+ * the FADT if it is a valid FACP table.
+ */
+struct acpi_fadt_search {
+    struct acpi_fadt *fadt;
+};
+
+static boolean_t
+acpi_map_fadt_entry(phys_addr_t table_addr, void *arg)
+{
+    struct acpi_fadt_search *search = arg;
+    struct acpi_dhdr *descr_header;
+    struct acpi_fadt *fadt;
+    uint32_t length;
+
+    descr_header = (struct acpi_dhdr *)kmem_map_aligned_table(table_addr,
+                    sizeof(struct acpi_dhdr), VM_PROT_READ);
+    if (descr_header == NULL)
+        return FALSE;
+
+    if (acpi_check_signature(descr_header->signature, ACPI_FADT_SIG,
+                             4 * sizeof(uint8_t)) != ACPI_SUCCESS)
+        return FALSE;
+
+    length = descr_header->length;
+    if (length < offsetof(struct acpi_fadt, pm1_cnt_len)
+                 + sizeof(((struct acpi_fadt *)0)->pm1_cnt_len)
+        || length > ACPI_FADT_MAX_LEN)
+        return FALSE;
+
+    fadt = (struct acpi_fadt *)kmem_map_aligned_table(table_addr, length,
+                                                       VM_PROT_READ);
+    if (fadt == NULL)
+        return FALSE;
+
+    if (acpi_checksum((void *)fadt, length) != 0)
+        return FALSE;
+
+    search->fadt = fadt;
+    return TRUE;
+}
+
+/*
+ * acpi_poweroff_init: cache the PM1a_CNT port from the FADT.
+ *
+ * Only QEMU's ACPI tables are accepted: its DSDT declares _S5 with
+ * SLP_TYP 0 (hw/i386/acpi-build.c), whereas other firmware may use a
+ * different sleep type and writing 0 could request S3 instead of S5.
+ */
+void
+acpi_poweroff_init(void)
+{
+    struct acpi_fadt_search search = { NULL };
+    struct acpi_fadt *fadt;
+    uint64_t port = 0;
+
+    acpi_pm1a_cnt_valid = FALSE;
+    acpi_visit_tables(acpi_map_fadt_entry, &search);
+    fadt = search.fadt;
+    if (fadt == NULL)
+        return;
+
+    if (acpi_check_signature(fadt->header.creator_id, ACPI_QEMU_CREATOR_ID,
+                             4 * sizeof(uint8_t)) != ACPI_SUCCESS)
+        return;
+
+    if (fadt->pm1_cnt_len < sizeof(uint16_t))
+        return;
+
+    if (fadt->header.length >= offsetof(struct acpi_fadt, x_pm1a_cnt_blk)
+                                   + sizeof(fadt->x_pm1a_cnt_blk)) {
+        struct acpi_address *cnt = &fadt->x_pm1a_cnt_blk;
+        if (cnt->is_io == ACPI_ADDRESS_SPACE_SYSTEM_IO
+            && cnt->reg_width == 16
+            && cnt->addr64 != 0)
+            port = cnt->addr64;
+    }
+    if (port == 0)
+        port = fadt->pm1a_cnt_blk;
+
+    if (port == 0 || port > 0xffff)
+        return;
+
+    acpi_pm1a_cnt_port = (uint16_t)port;
+    acpi_pm1a_cnt_valid = TRUE;
+}
+
+/*
+ * acpi_poweroff: write SLP_EN with QEMU's S5 SLP_TYP to PM1a_CNT.
+ *
+ * Returns FALSE when no supported PM1a_CNT port was found; the caller
+ * then keeps the old idle-loop fallback.
+ */
+boolean_t
+acpi_poweroff(void)
+{
+    if (!acpi_pm1a_cnt_valid)
+        return FALSE;
+
+    outw(acpi_pm1a_cnt_port, ACPI_PM1_CNT_SLP_EN);
+    return TRUE;
+}
+

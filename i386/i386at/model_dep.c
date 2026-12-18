@@ -224,6 +224,7 @@ void machine_init(void)
 	 * Pick the high precision clock before anything reads it.
 	 */
 	hpc_init();
+	acpi_poweroff_init();
 #if (NCPUS > 1)
 	smp_init();
 #endif
@@ -330,35 +331,70 @@ void halt_cpu(void)
 /*
  * Halt the system or reboot.
  */
-void halt_all_cpus(boolean_t reboot)
+typedef enum {
+	HALT_ACTION_HALT,
+	HALT_ACTION_REBOOT,
+	HALT_ACTION_POWEROFF,
+} halt_action_t;
+
+static void __attribute__ ((noreturn))
+halt_system(halt_action_t action)
 {
-	if (reboot) {
+	if (action == HALT_ACTION_REBOOT) {
 #ifdef	MACH_HYP
 	    hyp_reboot();
 #endif	/* MACH_HYP */
 	    kdreboot();
 	}
 	else {
+	    boolean_t acpi_requested = FALSE;
+
 	    rebootflag = TRUE;
 #ifdef	MACH_HYP
 	    hyp_halt();
+#else	/* MACH_HYP */
+	    if (action == HALT_ACTION_POWEROFF)
+		acpi_requested = acpi_poweroff();
 #endif	/* MACH_HYP */
-	    printf("Shutdown completed successfully, now in tight loop.\n");
-	    printf("You can safely power off the system or hit ctl-alt-del to reboot\n");
+	    if (acpi_requested) {
+		/*
+		 * The ACPI S5 request makes QEMU exit from its main loop.
+		 * Keep the CPU idle until the host tears the VM down.
+		 */
+		printf("Shutdown completed successfully, ACPI power-off requested.\n");
+	    } else {
+		printf("Shutdown completed successfully, now in tight loop.\n");
+		printf("You can safely power off the system or hit ctl-alt-del to reboot\n");
+	    }
 	    (void) spl0();
 	}
 	while (TRUE)
 	  machine_idle (cpu_number ());
 }
 
+void halt_all_cpus(void)
+{
+	halt_system(HALT_ACTION_HALT);
+}
+
+void reboot_all_cpus(void)
+{
+	halt_system(HALT_ACTION_REBOOT);
+}
+
+void poweroff_all_cpus(void)
+{
+	halt_system(HALT_ACTION_POWEROFF);
+}
+
 void db_halt_cpu(void)
 {
-	halt_all_cpus(0);
+	halt_all_cpus();
 }
 
 void db_reset_cpu(void)
 {
-	halt_all_cpus(1);
+	reboot_all_cpus();
 }
 
 #ifndef	MACH_HYP

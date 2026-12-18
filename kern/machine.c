@@ -119,12 +119,10 @@ host_reboot(const host_t host, int options)
 	if (options & RB_DEBUGGER) {
 		Debugger("Debugger");
 	} else {
-#ifdef parisc
-/* XXX this could be made common */
-		halt_all_cpus(options);
-#else
-		halt_all_cpus(!(options & RB_HALT));
-#endif
+		if (options & RB_HALT)
+			poweroff_all_cpus();
+		else
+			reboot_all_cpus();
 	}
 	return (KERN_SUCCESS);
 }
