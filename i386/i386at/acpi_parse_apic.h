@@ -214,4 +214,9 @@ void acpi_hpet_discover (void);
 boolean_t hpet_init (void);
 uint64_t hpet_clock_read_ns (void);
 
+/* Find the FADT's PM1a control port during boot so poweroff_all_cpus can
+   request an ACPI S5 power-off without mapping ACPI tables at shutdown. */
+void acpi_poweroff_init (void);
+boolean_t acpi_poweroff (void);
+
 #endif /* __ACPI_H__ */

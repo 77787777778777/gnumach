@@ -175,7 +175,10 @@ Panic(const char *file, int line, const char *fun, const char *s, ...)
 	    delay (1000000);	/* microseconds */
 	}
 
-	halt_all_cpus (reboot_on_panic);
+	if (reboot_on_panic)
+	    reboot_all_cpus ();
+	else
+	    halt_all_cpus ();
 # endif	/* MACH_HYP */
 #endif
 }

@@ -51,9 +51,11 @@ extern void startrtclock (void);
 extern void halt_cpu (void) __attribute__ ((noreturn));
 
 /*
- * Halt the system or reboot.
+ * Halt the system, reboot it, or power it off through ACPI.
  */
-extern void halt_all_cpus (boolean_t reboot) __attribute__ ((noreturn));
+extern void halt_all_cpus (void) __attribute__ ((noreturn));
+extern void reboot_all_cpus (void) __attribute__ ((noreturn));
+extern void poweroff_all_cpus (void) __attribute__ ((noreturn));
 
 /*
  * Make cpu pause a bit.
