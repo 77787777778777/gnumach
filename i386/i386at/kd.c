@@ -185,6 +185,8 @@ u_char	kd_nextled	= 0;
  * threads are running.
  */
 boolean_t kd_initialized 	= FALSE;	/* driver initialized? */
+boolean_t kd_have_sent_command	= FALSE;	/* any command sent yet? */
+unsigned  kd_command_count	= 0;		/* commands sent so far */
 boolean_t kd_extended	= FALSE;
 
 /* Array for processing escape sequences. */
@@ -849,7 +851,13 @@ kd_handle_ack(void)
 		kd_ack = NOT_WAITING;
 		break;
 	case NOT_WAITING:
-		printf("unexpected ACK from keyboard\n");
+		/* Unsolicited ACK from the keyboard (or its controller).
+		   During early init (before any command has been sent) these
+		   are common and harmless, so drop them silently; later ones
+		   are logged so stray ACKs stay visible.  */
+		if (kd_have_sent_command && kd_command_count > 3)
+			printf("unsolicited ACK: kd_ack=%d last_sent=0x%x init=%d commands=%u (dropped)\n",
+			       kd_ack, last_sent, kd_initialized, kd_command_count);
 		break;
 	default:
 		panic("bogus kd_ack\n");
@@ -2271,6 +2279,8 @@ kd_senddata(unsigned char ch)
 		;
 	outb(K_RDWR, ch);
 	last_sent = ch;
+	kd_have_sent_command = TRUE;
+	kd_command_count++;
 	return;
 }
 
@@ -3048,7 +3058,6 @@ kdcnmaygetc(void)
 			kd_resend();
 			continue;
 		} else if (scancode == K_ACKSC) {
-  printf("cngetc: handle_ack");
 			kd_handle_ack();
 			continue;
 		}
