@@ -29,6 +29,47 @@ void test_kernel_version()
   printf("kernel version: %s\n", kver);
 }
 
+static void test_processor_sets(int avail_cpus)
+{
+  mach_port_t host = mach_host_self();
+  processor_set_name_t default_set, assigned;
+  processor_set_name_array_t sets;
+  mach_msg_type_number_t nsets;
+  int err;
+
+  err = processor_set_default(host, &default_set);
+  ASSERT_RET(err, "processor_set_default");
+  err = task_get_assignment(mach_task_self(), &assigned);
+  ASSERT_RET(err, "task_get_assignment");
+  ASSERT(assigned == default_set, "test task is outside the default set");
+
+  err = host_processor_sets(host, &sets, &nsets);
+  ASSERT_RET(err, "host_processor_sets");
+  int defaults = 0;
+  int total = 0;
+  for (mach_msg_type_number_t i = 0; i < nsets; i++)
+    {
+      processor_set_basic_info_data_t info;
+      mach_msg_type_number_t count = PROCESSOR_SET_BASIC_INFO_COUNT;
+      mach_port_t owner;
+
+      err = processor_set_info(sets[i], PROCESSOR_SET_BASIC_INFO, &owner,
+                               (processor_set_info_t)&info, &count);
+      ASSERT_RET(err, "processor_set_info");
+      ASSERT(count == PROCESSOR_SET_BASIC_INFO_COUNT, "wrong info size");
+      ASSERT(owner == host, "unexpected host for processor set");
+      ASSERT(info.processor_count >= 0, "negative processor count");
+      total += info.processor_count;
+      if (sets[i] == default_set)
+        {
+          defaults++;
+          ASSERT(info.processor_count > 0, "empty default processor set");
+        }
+    }
+  ASSERT(defaults == 1, "expected the default set exactly once");
+  ASSERT(total == avail_cpus, "processor counts disagree with host_info");
+}
+
 void test_host_info()
 {
   int err;
@@ -43,6 +84,8 @@ void test_host_info()
   ASSERT(binfo.max_cpus > 0, "no cpu?");
   ASSERT(binfo.avail_cpus > 0, "no cpu available?");
   ASSERT(binfo.memory_size > (1024 * 1024), "memory too low");
+
+  test_processor_sets(binfo.avail_cpus);
 
   const int maxcpus = 255;
   int proc_slots[maxcpus];
@@ -90,8 +133,6 @@ void test_host_info()
   printf("uptime64 %lld.%09lld\n", (long long) start_time64.seconds,
          (long long) start_time64.nanoseconds);
 }
-
-// TODO processor sets
 
 int main(int argc, char *argv[], int envc, char *envp[])
 {
