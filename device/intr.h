@@ -36,9 +36,11 @@ typedef struct {
   int n_unacked;  /* Number of times irqs were disabled for this */
   ipc_port_t dst_port; /* Notification port */
   int id; /* Mapping to machine dependent irq_t array elem */
-  int stale; /* Consecutive quiescent wakes of intr_thread with this
-                entry's notifications delivered but unacked; drives the
-                shared-line recovery sweep in intr_thread */
+  unsigned long stale_since; /* Tick (elapsed_ticks) of the first quiescent
+                wake that found this entry's delivered notifications still
+                unacked; 0 while there is none.  The shared-line recovery
+                sweep in intr_thread drops the unacked counts only after a
+                grace period measured in ticks. */
 } user_intr_t;
 
 struct irqdev {

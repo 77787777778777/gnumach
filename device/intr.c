@@ -13,6 +13,7 @@
  */
 
 #include <kern/assert.h>
+#include <kern/mach_clock.h>
 #include <device/intr.h>
 #include <device/device_types.h>
 #include <device/device_port.h>
@@ -53,11 +54,23 @@ io_return_t irqgetstat(
 def_simple_lock_irq_data(static, intr_lock)
 
 /* An entry whose notifications were delivered but left unacked for
- * this many consecutive quiescent wakes of intr_thread (~1 s apart
- * when idle) has its unacked counts dropped, exactly like the
- * dead-entry reap does, so that a lost or never-processed
- * notification cannot mask a shared irq line forever.  */
-#define STALE_UNACKED_SWEEPS 5
+ * this long (in ticks, elapsed_ticks) has its unacked counts dropped,
+ * exactly like the dead-entry reap does, so that a lost or
+ * never-processed notification cannot mask a shared irq line forever.
+ *
+ * The grace is time, not a count of wakes: intr_thread's wake interval
+ * is INTR_RETRY_TICKS (one tick, ~10 ms) whenever any notification is
+ * pending delivery (irqtab.tot_num_intr), so a sweep that counted wakes
+ * saw an entry quiescent on every delivered notification and reached
+ * five in ~50 ms under load instead of ~5 s.  A live driver merely
+ * busy with the previous interrupt was then declared stale while its
+ * notification was still in its port; the sweep force-enabled the
+ * line, the line re-fired, and the driver's late ack unmasked a line
+ * whose notification was still outstanding.  Five seconds is far
+ * longer than a driver takes between receiving a notification and
+ * acking it, and still recovers a genuinely lost notification in
+ * bounded time.  */
+#define STALE_UNACKED_TICKS (5 * hz)
 
 /* Retry interval for notifications whose send failed (e.g. ikm_alloc
  * under kmsg pool pressure), in ticks. The delivery loop retries
@@ -135,7 +148,7 @@ irq_acknowledge (ipc_port_t receive_port)
       else
         {
           e->n_unacked--;
-          e->stale = 0;
+          e->stale_since = 0;
         }
     }
   simple_unlock_irq(s, &intr_lock);
@@ -160,7 +173,7 @@ queue_intr (struct irqdev *dev, int id, user_intr_t *e)
   spl_t s = simple_lock_irq(&intr_lock);
 #endif
   e->n_unacked++;
-  e->stale = 0;
+  e->stale_since = 0;
   e->interrupts++;
   dev->tot_num_intr++;
 #ifdef LINUX_DEV
@@ -217,7 +230,7 @@ insert_intr_entry (struct irqdev *dev, int id, ipc_port_t dst_port)
   new->dst_port = dst_port;
   new->interrupts = 0;
   new->n_unacked = 0;
-  new->stale = 0;
+  new->stale_since = 0;
 
   queue_enter (dev->intr_queue, new, user_intr_t *, chain);
 out:
@@ -413,7 +426,21 @@ intr_thread (void)
        * grace period; a level line still asserted by the device then
        * refires and notifies the driver afresh.  A late ack from a
        * slow-but-alive driver lands on the n_unacked == 0 guard and is
-       * rejected.  */
+       * rejected.
+       *
+       * The grace is measured in ticks from the first quiescent wake
+       * that found the entry unacked (e->stale_since), not counted in
+       * wakes: intr_thread wakes every INTR_RETRY_TICKS while any
+       * notification is pending delivery, so under load the sweep runs
+       * every ~10 ms and a wake count reached its threshold in ~50 ms.
+       * That declared a live driver stale while the notification was
+       * still in its port; the forced unmask re-enabled a line whose
+       * notification was outstanding, and the driver's ack then
+       * unmasked it again.  queue_intr and irq_acknowledge clear
+       * stale_since whenever the entry's state moves, so the grace
+       * restarts on every delivered and every acknowledged interrupt
+       * and only an entry left untouched for STALE_UNACKED_TICKS is
+       * treated as lost.  */
       queue_iterate (&main_intr_queue, e, user_intr_t *, chain)
 	{
 	  if (!e->dst_port || e->dst_port->ip_references == 1)
@@ -421,8 +448,9 @@ intr_thread (void)
 
 	  if (e->n_unacked && !e->interrupts)
 	    {
-	      e->stale++;
-	      if (e->stale >= STALE_UNACKED_SWEEPS)
+	      if (!e->stale_since)
+		e->stale_since = elapsed_ticks;
+	      else if (elapsed_ticks - e->stale_since >= STALE_UNACKED_TICKS)
 		{
 		  printf ("irq handler [%d]: entry %p left %d irqs unacked,"
 			  " dropping count to unmask the line\n",
@@ -432,11 +460,11 @@ intr_thread (void)
 		      __enable_irq (irqtab.irq[e->id]);
 		      e->n_unacked--;
 		    }
-		  e->stale = 0;
+		  e->stale_since = 0;
 		}
 	    }
 	  else
-	    e->stale = 0;
+	    e->stale_since = 0;
 	}
 
       simple_unlock_irq(s, &intr_lock);
