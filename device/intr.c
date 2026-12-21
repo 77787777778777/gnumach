@@ -131,6 +131,7 @@ kern_return_t
 irq_acknowledge (ipc_port_t receive_port)
 {
   user_intr_t *e;
+  irq_t irq = 0;
   kern_return_t ret = 0;
 
   spl_t s = simple_lock_irq(&intr_lock);
@@ -149,6 +150,11 @@ irq_acknowledge (ipc_port_t receive_port)
         {
           e->n_unacked--;
           e->stale_since = 0;
+          /* Read the line under the lock that protects the entry: the
+           * sweep and queue_intr update e->n_unacked under intr_lock,
+           * and the line number must be taken from the same snapshot
+           * that the count was decremented in. */
+          irq = irqtab.irq[e->id];
         }
     }
   simple_unlock_irq(s, &intr_lock);
@@ -156,7 +162,7 @@ irq_acknowledge (ipc_port_t receive_port)
   if (ret)
     return ret;
 
-  __enable_irq (irqtab.irq[e->id]);
+  __enable_irq (irq);
 
   return D_SUCCESS;
 }
