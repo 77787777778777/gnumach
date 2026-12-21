@@ -45,6 +45,7 @@
 #include <kern/mach.server.h>
 #include <kern/mach_host.server.h>
 #include <kern/task.h>
+#include <kern/thread.h>
 #include <ipc/ipc_port.h>
 #include <vm/vm_fault.h>
 #include <vm/vm_kern.h>
@@ -52,6 +53,7 @@
 #include <vm/vm_object.h>
 #include <vm/memory_object.h>
 #include <vm/memory_object_proxy.h>
+#include <vm/pmap.h>
 #include <vm/vm_page.h>
 
 
@@ -839,6 +841,61 @@ kern_return_t vm_pages_phys(
 	*countp = count;
 
 	return KERN_SUCCESS;
+}
+
+/*
+ *	Copy one resident page from the target map without faulting.
+ *	Used by external pagers to read live bytes of a page they back
+ *	when doing so from a pager callback would otherwise re-enter the
+ *	same pager and deadlock.  A busy page is in transit (e.g. being
+ *	zero-filled or moved by pageout), so report failure instead of
+ *	copying transient contents.
+ */
+kern_return_t vm_page_read_if_present(
+	vm_map_t		map,
+	vm_address_t		vaddr,
+	vm_page_data_t		page)
+{
+	vm_map_entry_t		entry;
+	vm_object_t		object;
+	vm_offset_t		offset;
+	vm_page_t		m;
+	kern_return_t		result = KERN_FAILURE;
+
+	if (!page_aligned(vaddr))
+		return KERN_INVALID_ARGUMENT;
+	if (map == VM_MAP_NULL)
+		return KERN_INVALID_TASK;
+
+	vm_map_lock_read(map);
+	if (!vm_map_lookup_entry(map, vaddr, &entry)) {
+		vm_map_unlock_read(map);
+		return KERN_INVALID_ADDRESS;
+	}
+	if (entry->is_sub_map || entry->needs_copy ||
+	    (entry->protection & VM_PROT_READ) == VM_PROT_NONE ||
+	    entry->object.vm_object == VM_OBJECT_NULL) {
+		vm_map_unlock_read(map);
+		return KERN_FAILURE;
+	}
+
+	offset = vaddr - entry->vme_start + entry->offset;
+	object = entry->object.vm_object;
+
+	vm_object_lock(object);
+	vm_object_paging_begin(object);
+	m = vm_page_lookup(object, offset);
+	if (m != VM_PAGE_NULL &&
+	    !m->fictitious && !m->absent && !m->error && !m->busy) {
+		copy_from_phys(vm_page_to_pa(m), (vm_offset_t) page,
+			       PAGE_SIZE);
+		result = KERN_SUCCESS;
+	}
+	vm_object_paging_end(object);
+	vm_object_unlock(object);
+	vm_map_unlock_read(map);
+
+	return result;
 }
 
 /*

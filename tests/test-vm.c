@@ -170,6 +170,54 @@ void test_vm_limit()
   ASSERT_RET(err, "deallocation failed");
 }
 
+static void test_vm_page_read_if_present()
+{
+  kern_return_t err;
+  vm_address_t mem;
+  vm_page_data_t data;
+  unsigned char *bytes;
+  size_t i;
+
+  ASSERT(sizeof(vm_page_data_t) == vm_page_size,
+         "vm_page_data_t does not match vm_page_size");
+
+  err = vm_allocate(mach_task_self(), &mem, vm_page_size, TRUE);
+  ASSERT_RET(err, "vm_allocate");
+
+  err = vm_page_read_if_present(mach_task_self(), mem, data);
+  ASSERT(err == KERN_FAILURE,
+         "untouched anonymous page must not be resident");
+  /* A faulting implementation would have made the page resident above. */
+  err = vm_page_read_if_present(mach_task_self(), mem, data);
+  ASSERT(err == KERN_FAILURE,
+         "page read must not fault in an absent page");
+
+  bytes = (unsigned char *) mem;
+  for (i = 0; i < vm_page_size; i++)
+    bytes[i] = (unsigned char) (i * 37u + 11u);
+
+  err = vm_page_read_if_present(mach_task_self(), mem, data);
+  ASSERT_RET(err, "reading a resident page failed");
+  ASSERT(memcmp(data, bytes, vm_page_size) == 0,
+         "resident page contents differ");
+
+  err = vm_page_read_if_present(mach_task_self(), mem + 1, data);
+  ASSERT(err == KERN_INVALID_ARGUMENT, "unaligned address must be rejected");
+
+  err = vm_protect(mach_task_self(), mem, vm_page_size, FALSE, VM_PROT_NONE);
+  ASSERT_RET(err, "removing read protection failed");
+  err = vm_page_read_if_present(mach_task_self(), mem, data);
+  ASSERT(err == KERN_FAILURE, "unreadable mapping must be rejected");
+
+  err = vm_protect(mach_task_self(), mem, vm_page_size, FALSE, VM_PROT_READ);
+  ASSERT_RET(err, "restoring read protection failed");
+
+  err = vm_deallocate(mach_task_self(), mem, vm_page_size);
+  ASSERT_RET(err, "vm_deallocate");
+  err = vm_page_read_if_present(mach_task_self(), mem, data);
+  ASSERT(err == KERN_INVALID_ADDRESS, "unmapped address must be rejected");
+}
+
 int main(int argc, char *argv[], int envc, char *envp[])
 {
   printf("VM_MIN_ADDRESS=0x%p\n", VM_MIN_ADDRESS);
@@ -177,5 +225,6 @@ int main(int argc, char *argv[], int envc, char *envp[])
   test_wire();
   test_memobj();
   test_vm_limit();
+  test_vm_page_read_if_present();
   return 0;
 }
