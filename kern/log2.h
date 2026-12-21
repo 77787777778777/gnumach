@@ -34,7 +34,7 @@ static inline unsigned int
 ilog2(unsigned long x)
 {
     assert(x != 0);
-    return LONG_BIT - __builtin_clzl(x) - 1;
+    return (unsigned int) (LONG_BIT - __builtin_clzl(x) - 1);
 }
 
 static inline unsigned int
