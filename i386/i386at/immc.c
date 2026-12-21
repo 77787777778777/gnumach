@@ -93,7 +93,7 @@ immc_putc(char c)
 	}
 	else if (c == '\t')
 	{
-		ofs = (ofs & ~7) + 8;
+               ofs = (ofs & ~7U) + 8;
 	}
 	else
 	{
