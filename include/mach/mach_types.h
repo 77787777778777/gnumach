@@ -50,11 +50,24 @@
 #include <mach/time_value.h>
 #include <mach/vm_attributes.h>
 #include <mach/vm_inherit.h>
+#include <mach/machine/vm_param.h>
 #include <mach/vm_prot.h>
 #include <mach/vm_statistics.h>
 #include <mach/vm_cache_statistics.h>
 #include <mach/vm_wire.h>
 #include <mach/vm_sync.h>
+
+/*
+ * One page of bytes, used by vm_page_read_if_present.  Include only the
+ * machine vm_param header so the generic VM helper macros (such as
+ * page_aligned) do not leak into every consumer of mach_types.h.  The
+ * MIG type in gnumach.defs must use a literal array bound, so the
+ * generated stubs check that its size matches this typedef.
+ */
+#ifndef PAGE_SHIFT
+#error "vm_page_data_t requires a compile-time page size"
+#endif
+typedef integer_t vm_page_data_t[(1 << PAGE_SHIFT) / sizeof(integer_t)];
 
 #ifdef	MACH_KERNEL
 

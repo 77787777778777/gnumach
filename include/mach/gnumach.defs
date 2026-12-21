@@ -257,3 +257,28 @@ routine vm_get_size_limit(
 		map           : vm_task_t;
 	out	current_limit : vm_size_t;
 	out	max_limit     : vm_size_t);
+
+/*
+ * MIG cannot evaluate a page-size expression in an array bound.  Keep
+ * the literal bound in sync with the machine page size; the generated
+ * stubs verify that it matches sizeof(vm_page_data_t).
+ */
+#if defined(__x86_64__) || defined(__i386__)
+type vm_page_data_t = array[1024] of integer_t;
+#else
+#error "define vm_page_data_t for this architecture's page size"
+#endif
+
+/*
+ *	Copy one page from TARGET_TASK's address space if it is resident,
+ *	without taking a page fault.  Returns KERN_SUCCESS and fills PAGE
+ *	with its contents, KERN_FAILURE if the page is not currently
+ *	resident and usable or the mapping cannot be read directly (busy,
+ *	submap, copy-on-write), and KERN_INVALID_ADDRESS if VADDR is
+ *	unmapped.  This lets a pager inspect its own backing memory
+ *	without a fault that its worker would have to service itself.
+ */
+routine vm_page_read_if_present(
+		target_task	: vm_task_t;
+		vaddr		: vm_address_t;
+		out	page		: vm_page_data_t);
