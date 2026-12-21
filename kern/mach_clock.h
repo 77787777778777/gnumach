@@ -57,9 +57,9 @@ struct timeout {
 typedef	struct timeout	timeout_data_t;
 typedef	struct timeout	*timeout_t;
 
-#define	TIMEOUT_ALLOC	0x1		/* timeout allocated from pool */
-#define	TIMEOUT_ACTIVE	0x2		/* timeout active */
-#define	TIMEOUT_PENDING	0x4		/* timeout waiting for expiry */
+#define	TIMEOUT_ALLOC	0x1U		/* timeout allocated from pool */
+#define	TIMEOUT_ACTIVE	0x2U		/* timeout active */
+#define	TIMEOUT_PENDING	0x4U		/* timeout waiting for expiry */
 
 extern void clock_interrupt(
    unsigned int usec,
