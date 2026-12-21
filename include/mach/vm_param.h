@@ -62,7 +62,7 @@
 #ifdef PAGE_SHIFT
 
 #ifndef PAGE_SIZE
-#define PAGE_SIZE (1 << PAGE_SHIFT)
+#define PAGE_SIZE (1UL << PAGE_SHIFT)
 #endif
 
 #ifndef PAGE_MASK
