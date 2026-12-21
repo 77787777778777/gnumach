@@ -1668,11 +1668,18 @@ vm_page_setup(void)
 void __init
 vm_page_manage(struct vm_page *page)
 {
+    struct vm_page_seg *seg;
+
     assert(page->seg_index < ARRAY_SIZE(vm_page_segs));
     assert(page->type == VM_PT_RESERVED);
 
+    seg = &vm_page_segs[page->seg_index];
+    simple_lock(&vm_page_queue_free_lock);
+    simple_lock(&seg->lock);
     vm_page_set_type(page, 0, VM_PT_FREE);
-    vm_page_seg_free_to_buddy(&vm_page_segs[page->seg_index], page, 0);
+    vm_page_seg_free_to_buddy(seg, page, 0);
+    simple_unlock(&seg->lock);
+    simple_unlock(&vm_page_queue_free_lock);
 }
 
 struct vm_page *
