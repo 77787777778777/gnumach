@@ -153,30 +153,6 @@ MACRO_END
 #define wait_hash(event) \
 	((((long)(event) < 0) ? ~(long)(event) : (long)(event)) % NUMQUEUES)
 
-/*
- *	Wake threads waiting on TH_EV_STATE(thread) only (the suspend
- *	path in thread_suspend, waiting for TH_UNINT to clear).  Every
- *	thread_invoke site holds thread_lock(new_thread) across the
- *	state clear, and wait_event is only written under that lock
- *	(assert_wait/thread_wakeup_prim hold bucket+thread locks,
- *	clear_wait holds the thread lock), with thread_suspend's
- *	assert_wait also requiring TH_UNINT set.  Clearing TH_UNINT
- *	under the same lock therefore makes wait_event a sufficient
- *	test: when it is not TH_EV_STATE(thread) no waiter can exist
- *	for this event, and skipping the hash-bucket walk is safe.
- *	When a waiter is present the counter records it and the full
- *	thread_wakeup_prim runs unchanged (wait_result = AWAKENED).
- */
-static inline void
-thread_invoke_wakeup_state(thread_t thread)
-{
-	if (thread->wait_event == TH_EV_STATE(thread)) {
-		counter(c_invoke_state_wakeups++);
-		(void) thread_wakeup_prim(TH_EV_STATE(thread), FALSE,
-			THREAD_AWAKENED);
-	}
-}
-
 static void wait_queue_init(void)
 {
 	int i;
@@ -665,7 +641,7 @@ boolean_t thread_invoke(
 	    thread_lock(new_thread);
 	    new_thread->state &= ~TH_UNINT;
 	    thread_unlock(new_thread);
-	    thread_invoke_wakeup_state(new_thread);
+	    thread_wakeup(TH_EV_STATE(new_thread));
 
 	    if (continuation != thread_no_continuation) {
 		(void) spl0();
@@ -687,7 +663,7 @@ boolean_t thread_invoke(
 
 		    new_thread->state &= ~(TH_SWAPPED | TH_UNINT);
 		    thread_unlock(new_thread);
-		    thread_invoke_wakeup_state(new_thread);
+		    thread_wakeup(TH_EV_STATE(new_thread));
 
 #if	NCPUS > 1
 		    new_thread->last_processor = current_processor();
@@ -817,7 +793,7 @@ boolean_t thread_invoke(
 
 	new_thread->state &= ~(TH_SWAPPED | TH_UNINT);
 	thread_unlock(new_thread);
-	thread_invoke_wakeup_state(new_thread);
+	thread_wakeup(TH_EV_STATE(new_thread));
 
 	/*
 	 *	Thread is now interruptible.
