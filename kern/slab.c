@@ -80,6 +80,7 @@
 #include <kern/slab.h>
 #include <kern/kalloc.h>
 #include <kern/cpu_number.h>
+#include <kern/thread.h>
 #include <kern/mach_debug.server.h>
 #include <mach/vm_param.h>
 #include <mach/machine/vm_types.h>
@@ -360,6 +361,15 @@ kmem_pagealloc_physmem(vm_size_t size)
 
     assert(size == PAGE_SIZE);
 
+    /*
+     *	Slab pages are kernel storage.  A user thread growing a cache
+     *	must not sleep on vm_page_alloc_paused: it may be doing so
+     *	while holding a VM map or gsync lock that pageout or the
+     *	default pager needs, which would deadlock the memory throttle.
+     */
+    if (current_thread())
+        current_thread()->vm_privilege++;
+
     for (;;) {
         page = vm_page_grab(VM_PAGE_DIRECTMAP);
 
@@ -368,6 +378,9 @@ kmem_pagealloc_physmem(vm_size_t size)
 
         VM_PAGE_WAIT(NULL);
     }
+
+    if (current_thread())
+        current_thread()->vm_privilege--;
 
     return phystokv(vm_page_to_pa(page));
 }
