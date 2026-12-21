@@ -62,7 +62,7 @@ typedef	struct timeout	*timeout_t;
 #define	TIMEOUT_PENDING	0x4		/* timeout waiting for expiry */
 
 extern void clock_interrupt(
-   int usec,
+   unsigned int usec,
    boolean_t usermode,
    boolean_t basepri,
    vm_offset_t pc);

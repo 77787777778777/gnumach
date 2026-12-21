@@ -198,7 +198,7 @@ MACRO_END
  *
  */
 void clock_interrupt(
-	int		usec,		/* microseconds per tick */
+	unsigned int	usec,		/* microseconds per tick */
 	boolean_t	usermode,	/* executing user code */
 	boolean_t	basepri,	/* at base priority */
 	vm_offset_t	pc)		/* address of interrupted instruction */
