@@ -74,18 +74,21 @@ void test_host_info()
   err = host_get_time (mach_host_self (), &start_time);
   ASSERT_RET(err, "host_get_time");
 
-  printf("time %d.%06d\n", start_time.seconds, start_time.microseconds);
+  printf("time %ld.%06ld\n", (long) start_time.seconds,
+         (long) start_time.microseconds);
 
   time_value64_t start_time64;
   err = host_get_time64 (mach_host_self (), &start_time64);
   ASSERT_RET(err, "host_get_time64");
 
-  printf("time64 %d.%09d\n", start_time64.seconds, start_time64.nanoseconds);
+  printf("time64 %lld.%09lld\n", (long long) start_time64.seconds,
+         (long long) start_time64.nanoseconds);
 
   err = host_get_uptime64 (mach_host_self (), &start_time64);
   ASSERT_RET(err, "host_get_uptime64");
 
-  printf("uptime64 %d.%09d\n", start_time64.seconds, start_time64.nanoseconds);
+  printf("uptime64 %lld.%09lld\n", (long long) start_time64.seconds,
+         (long long) start_time64.nanoseconds);
 }
 
 // TODO processor sets
