@@ -757,6 +757,15 @@ kmem_alloc_pages(
 	unsigned	flags)
 {
 	/*
+	 *	Wired kernel allocations are kernel infrastructure, needed by
+	 *	pageout, interrupt delivery and IPC to make progress.  A user
+	 *	thread performing such an allocation must not sleep on
+	 *	vm_page_alloc_paused, or the memory throttle itself deadlocks.
+	 */
+	if (current_thread())
+		current_thread()->vm_privilege++;
+
+	/*
 	 *	Mark the pmap region as not pageable.
 	 */
 	pmap_pageable(kernel_pmap, start, end, FALSE);
@@ -797,6 +806,9 @@ kmem_alloc_pages(
 	    start += PAGE_SIZE;
 	    offset += PAGE_SIZE;
 	}
+
+	if (current_thread())
+		current_thread()->vm_privilege--;
 }
 
 /*
