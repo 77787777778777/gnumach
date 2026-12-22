@@ -222,7 +222,7 @@ test_ool_array (mach_port_t dst, natural_t n,
 static void
 test_cache_churn (mach_port_t dst, mach_port_t send_right)
 {
-  struct
+  struct churn_msg
   {
     mach_msg_header_t header;
     mach_msg_type_t type;
@@ -242,8 +242,10 @@ test_cache_churn (mach_port_t dst, mach_port_t send_right)
   small.header.msgh_size = sizeof (small.header) + sizeof (small.type)
                            + sizeof (small.data);
   small.type.msgt_name = MACH_MSG_TYPE_STRING;
-  small.type.msgt_size = 8 * sizeof (small.data);
-  small.type.msgt_number = 1;
+  /* msgt_size has 8 bits on 32-bit: count characters, not one item of
+     8 * sizeof (small.data) bits.  */
+  small.type.msgt_size = 8;
+  small.type.msgt_number = sizeof (small.data);
   small.type.msgt_inline = TRUE;
   small.type.msgt_longform = FALSE;
   small.type.msgt_deallocate = FALSE;
@@ -252,12 +254,7 @@ test_cache_churn (mach_port_t dst, mach_port_t send_right)
 
   for (iter = 0; iter < ITERATIONS; iter++)
     {
-      struct
-      {
-        mach_msg_header_t header;
-        mach_msg_type_t type;
-        char data[64];
-      } send_msg;
+      struct churn_msg send_msg;
 
       memcpy (&send_msg, &small, sizeof (send_msg));
       /* Burst of 8 queued sends then drain: forces several buffers to
@@ -278,12 +275,7 @@ test_cache_churn (mach_port_t dst, mach_port_t send_right)
            * body, and a tiny rcv buffer would truncate them.  The
            * received msgh_local_port names dst in our own space (an
            * existing right), so there is nothing new to deallocate. */
-          struct
-          {
-            mach_msg_header_t header;
-            mach_msg_type_t type;
-            char data[64];
-          } rcv;
+          struct churn_msg rcv;
           err = mach_msg (&rcv.header, MACH_RCV_MSG, 0, sizeof (rcv),
                           dst, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
           ASSERT_RET (err, "churn recv");
@@ -291,9 +283,9 @@ test_cache_churn (mach_port_t dst, mach_port_t send_right)
 
       /* Bad destination: exercises copyin failure free path. */
       {
-        mach_msg_header_t bad = small.header;
-        bad.msgh_remote_port = 0xdeadbeef;
-        err = mach_msg (&bad, MACH_SEND_MSG, bad.msgh_size, 0,
+        struct churn_msg bad = small;
+        bad.header.msgh_remote_port = 0xdeadbeef;
+        err = mach_msg (&bad.header, MACH_SEND_MSG, bad.header.msgh_size, 0,
                         MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
                         MACH_PORT_NULL);
         ASSERT (err != MACH_MSG_SUCCESS, "bad send must fail");
@@ -308,10 +300,10 @@ test_cache_churn (mach_port_t dst, mach_port_t send_right)
         ASSERT_RET (err, "victim alloc");
         for (i = 0; i < 4; i++)
           {
-            mach_msg_header_t m = small.header;
-            m.msgh_remote_port = victim;
-            m.msgh_local_port = MACH_PORT_NULL;
-            err = mach_msg (&m, MACH_SEND_MSG, m.msgh_size, 0,
+            struct churn_msg m = small;
+            m.header.msgh_remote_port = victim;
+            m.header.msgh_local_port = MACH_PORT_NULL;
+            err = mach_msg (&m.header, MACH_SEND_MSG, m.header.msgh_size, 0,
                             MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
                             MACH_PORT_NULL);
             ASSERT_RET (err, "victim send");
@@ -396,11 +388,11 @@ test_move_and_make (mach_port_t dst)
     msg.header.msgh_remote_port = dst;
     msg.header.msgh_local_port = dst;
     msg.header.msgh_id = 5151;
-    msg.header.msgh_size = sizeof (msg.header) + sizeof (msg.type)
-                           + sizeof (msg.ports);
-    OOL_ALIGN (msg.header.msgh_size);
+    /* No padding at the end: the kernel would read it as another
+       descriptor.  */
+    msg.header.msgh_size = sizeof (msg);
     msg.type.msgt_name = MACH_MSG_TYPE_MAKE_SEND;
-    msg.type.msgt_size = 64 /* kernel mach_port_t bits; userspace sizeof is 4 */;
+    msg.type.msgt_size = 8 * sizeof (mach_port_name_inlined_t);
     msg.type.msgt_number = 2;
     msg.type.msgt_inline = TRUE;
     msg.type.msgt_longform = FALSE;
@@ -412,7 +404,7 @@ test_move_and_make (mach_port_t dst)
                     msg.header.msgh_size, msg.header.msgh_size, dst,
                     MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
     ASSERT_RET (err, "make_send inline txrx");
-    /* Received inline slots hold zero-extended names in 8-byte slots. */
+    /* Received inline slots hold zero-extended names, pointer-sized. */
     {
       uintptr_t *slots = (uintptr_t *) msg.ports;
       for (i = 0; i < 2; i++)
@@ -456,11 +448,9 @@ test_move_and_make (mach_port_t dst)
     msg.header.msgh_remote_port = scratch;
     msg.header.msgh_local_port = scratch;
     msg.header.msgh_id = 5152;
-    msg.header.msgh_size = sizeof (msg.header) + sizeof (msg.type)
-                           + sizeof (msg.port);
-    OOL_ALIGN (msg.header.msgh_size);
+    msg.header.msgh_size = sizeof (msg);
     msg.type.msgt_name = MACH_MSG_TYPE_MOVE_RECEIVE;
-    msg.type.msgt_size = 64 /* kernel mach_port_t bits; userspace sizeof is 4 */;
+    msg.type.msgt_size = 8 * sizeof (mach_port_name_inlined_t);
     msg.type.msgt_number = 1;
     msg.type.msgt_inline = TRUE;
     msg.type.msgt_longform = FALSE;
