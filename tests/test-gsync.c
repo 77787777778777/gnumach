@@ -23,9 +23,12 @@
 #include <mach/std_types.h>
 #include <mach/mach_types.h>
 #include <mach/vm_wire.h>
+#include <mach/vm_statistics.h>
+#include <mach_debug/slab_info.h>
 
 #include <mach.user.h>
 #include <gnumach.user.h>
+#include <mach_debug.user.h>
 
 /* Gsync flags.  */
 #ifndef GSYNC_SHARED
@@ -151,10 +154,82 @@ static void test_lost_wakeup()
   ASSERT(single_shared == 23, "timed lost wakeup setter didn't store");
 }
 
+/* Number of objects in the kernel's cache called NAME.  */
+static unsigned long cache_objects(const char *name)
+{
+  cache_info_t *info = NULL;
+  mach_msg_type_number_t count = 0;
+  unsigned long objects = 0;
+  int err, found = 0;
+
+  err = host_slab_info(mach_host_self(), &info, &count);
+  ASSERT_RET(err, "host_slab_info");
+  for (mach_msg_type_number_t i = 0; i < count; i++)
+    if (!strcmp(info[i].name, name))
+      {
+        objects = info[i].nr_objs;
+        found = 1;
+      }
+  ASSERT(found, "no such kernel cache");
+  err = vm_deallocate(mach_task_self(), (vm_address_t) info,
+                      count * sizeof(*info));
+  ASSERT_RET(err, "vm_deallocate");
+  return objects;
+}
+
+/* Storing a value in another task with a wake maps its page into the
+   kernel for a moment.  A mapping left behind uses a kernel map entry and
+   keeps the memory object, and so its pages, after the task has
+   deallocated it.  */
+static void test_remote_wake()
+{
+  const vm_size_t pages = 2048;
+  const vm_size_t size = pages * vm_page_size;
+  unsigned long entries_before, entries_after;
+  vm_statistics_data_t before, after;
+  vm_address_t addr = 0;
+  task_t child;
+  vm_size_t o;
+  int err;
+
+  err = task_create(mach_task_self(), FALSE, &child);
+  ASSERT_RET(err, "task_create");
+  err = vm_allocate(child, &addr, size, TRUE);
+  ASSERT_RET(err, "vm_allocate");
+  entries_before = cache_objects("vm_map_entry");
+  for (o = 0; o < size; o += vm_page_size)
+    {
+      /* Nobody waits, so the only effect is the store.  */
+      err = gsync_wake(child, addr + o, 1, GSYNC_MUTATE);
+      ASSERT_RET(err, "wake with nobody waiting");
+    }
+  entries_after = cache_objects("vm_map_entry");
+
+  err = vm_statistics(mach_task_self(), &before);
+  ASSERT_RET(err, "vm_statistics");
+  err = vm_deallocate(child, addr, size);
+  ASSERT_RET(err, "vm_deallocate");
+  err = vm_statistics(mach_task_self(), &after);
+  ASSERT_RET(err, "vm_statistics");
+
+  printf("remote wake: map entries %lu before, %lu after %lu wakes\n",
+         entries_before, entries_after, (unsigned long) pages);
+  printf("remote wake: free pages %d before, %d after deallocating %lu\n",
+         before.free_count, after.free_count, (unsigned long) pages);
+  ASSERT(entries_after < entries_before + pages / 4,
+         "a wake left a mapping in the kernel map");
+  ASSERT(after.free_count >= before.free_count + pages - pages / 4,
+         "pages of memory written by a wake not freed");
+
+  err = task_terminate(child);
+  ASSERT_RET(err, "task_terminate");
+}
+
 int main(int argc, char *argv[], int envc, char *envp[])
 {
   test_single_from_thread();
   test_lost_wakeup();
   test_single();
+  test_remote_wake();
   return 0;
 }
