@@ -406,6 +406,16 @@ ASSERT_IPL(SPL0);
 	    fwait();			/* wait for possible interrupt */
 	    clear_fpu();		/* no state in FPU */
 	}
+#else	/* NCPUS > 1 */
+
+	/*
+	 * The current thread`s state can be live in the FPU.  Disable
+	 * access, so that the next use loads the state set here and a
+	 * context switch does not leave the old registers to another
+	 * thread.
+	 */
+	if (thread == current_thread())
+	    clear_fpu();
 #endif
 
 	if ((flavor == i386_FLOAT_STATE && fstate->initialized == 0) ||
