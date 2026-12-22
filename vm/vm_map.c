@@ -1358,7 +1358,7 @@ void _vm_map_clip_start(
 	if (entry->is_sub_map)
 	 	vm_map_reference(new_entry->object.sub_map);
 	else
-		vm_object_reference(new_entry->object.vm_object);
+		vm_object_reference_clip(new_entry->object.vm_object);
 }
 
 /*
@@ -1408,7 +1408,7 @@ void _vm_map_clip_end(
 	if (entry->is_sub_map)
 	 	vm_map_reference(new_entry->object.sub_map);
 	else
-		vm_object_reference(new_entry->object.vm_object);
+		vm_object_reference_clip(new_entry->object.vm_object);
 }
 
 /*
@@ -1656,6 +1656,7 @@ static kern_return_t vm_map_pageable_scan(
 					vm_object_allocate(
 						(vm_size_t)(entry->vme_end
 							    - entry->vme_start));
+				entry->object.vm_object->mapped_once = TRUE;
 				entry->offset = (vm_offset_t)0;
 			}
 		}
@@ -2246,16 +2247,29 @@ void vm_map_entry_delete(
 				 entry->offset,
 				 entry->offset + size);
 	    } else {
+		pmap_remove(map->pmap, s, e);
 		/*
-		 *	The pages are released below, together with
-		 *	the object, when our reference is the last
-		 *	one.  That must not happen earlier: a copy
-		 *	object without pages looks as if the original
-		 *	had not changed since the copy was made, and
+		 *	If this object has no pager and the other
+		 *	references map other parts of it, nobody else
+		 *	can see the pages of this entry, and we can
+		 *	release them now.  A fault or a pageout in
+		 *	progress holds busy pages, and another may be
+		 *	using a page.
+		 *
+		 *	This is never done to a copy object.  Without
+		 *	pages it would look as if the original had not
+		 *	changed since the copy was made, and
 		 *	vm_object_copy_delayed could still use it for
 		 *	another copy.
 		 */
-		pmap_remove(map->pmap, s, e);
+		vm_object_lock(object);
+		if (object->mapped_once &&
+		    (!object->pager_created) &&
+		    (object->paging_in_progress == 0))
+			vm_object_page_remove_idle(object,
+				entry->offset,
+				entry->offset + size);
+		vm_object_unlock(object);
 	    }
         }
 
@@ -4775,6 +4789,7 @@ vm_map_t vm_map_fork(vm_map_t old_map)
 			vm_object_lock(object);
 			object->use_shared_copy = TRUE;
 			object->ref_count++;
+			object->mapped_once = FALSE;
 			vm_object_unlock(object);
 
 			new_entry = vm_map_entry_create(new_map);
@@ -5118,6 +5133,7 @@ kern_return_t vm_map_lookup(
 
 		entry->object.vm_object = vm_object_allocate(
 				(vm_size_t)(entry->vme_end - entry->vme_start));
+		entry->object.vm_object->mapped_once = TRUE;
 		entry->offset = 0;
 		vm_map_lock_write_to_read(map);
 	}
