@@ -268,7 +268,7 @@ void switch_ktss(pcb_t pcb)
 }
 
 /* If NEW_IOPB is not null, the SIZE denotes the number of bytes in
-   the new bitmap.  Expects iopb_lock to be held.  */
+   the new bitmap.  The caller must keep the bitmap stable.  */
 void
 update_ktss_iopb (unsigned char *new_iopb, io_port_t size)
 {
