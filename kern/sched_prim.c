@@ -1637,6 +1637,27 @@ int	no_dispatch_count = 0;
 extern void	tickless_exit(void);
 #endif
 
+/*
+ *	Whether the idle thread of the current processor, MYCPU, has
+ *	something to do: the conditions idle_thread_continue waits for.
+ */
+boolean_t idle_has_work(int mycpu)
+{
+	processor_t processor = current_processor();
+	volatile int *gcount;
+
+#if	MACH_HOST
+	gcount = (volatile int *) &processor->processor_set->runq.count;
+#else	/* MACH_HOST */
+	gcount = (volatile int *) &default_pset.runq.count;
+#endif	/* MACH_HOST */
+
+	return *(volatile thread_t *) &processor->next_thread != THREAD_NULL
+		|| *gcount != 0
+		|| *(volatile int *) &processor->runq.count != 0
+		|| (need_ast[mycpu] & ~AST_SCHEDULING) != 0;
+}
+
 static void __attribute__((noreturn)) idle_thread_continue(void)
 {
 	processor_t myprocessor;

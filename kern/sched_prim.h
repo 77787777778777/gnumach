@@ -187,6 +187,8 @@ void thread_check(thread_t th, run_queue_t rq);
 #endif /* DEBUG */
 
 extern void idle_thread(void) __attribute__((noreturn));
+/* Whether the idle thread of the current processor has something to do. */
+extern boolean_t idle_has_work(int mycpu);
 extern void sched_thread(void);
 extern int stuck_count;
 
