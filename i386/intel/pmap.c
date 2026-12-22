@@ -1685,6 +1685,46 @@ void pmap_reference(pmap_t p)
 	}
 }
 
+#ifndef	MACH_PV_PAGETABLES
+/*
+ *	A processor using a pmap sets the referenced and modified bits of
+ *	its entries on its own, until it is made to flush its TLB.  Change
+ *	entries which can be in use with locked operations, so that no bit
+ *	set meanwhile is lost.
+ */
+
+/* Clear an entry and return what it held.  */
+static inline pt_entry_t pte_fetch_clear(pt_entry_t *pte)
+{
+	return atomic_swap_seq(pte, 0);
+}
+
+static inline void pte_set_bits(pt_entry_t *pte, pt_entry_t bits)
+{
+	__atomic_fetch_or(pte, bits, __ATOMIC_SEQ_CST);
+}
+
+static inline void pte_clear_bits(pt_entry_t *pte, pt_entry_t bits)
+{
+	__atomic_fetch_and(pte, ~bits, __ATOMIC_SEQ_CST);
+}
+
+/*
+ *	Replace an entry mapping a page with TEMPLATE, a new entry for the
+ *	same page, keeping the modified bit.
+ */
+static inline void pte_update(pt_entry_t *pte, pt_entry_t template)
+{
+	pt_entry_t old = *pte;
+
+	do
+		template |= old & INTEL_PTE_MOD;
+	while (!__atomic_compare_exchange_n(pte, &old, template, FALSE,
+					    __ATOMIC_SEQ_CST,
+					    __ATOMIC_RELAXED));
+}
+#endif	/* MACH_PV_PAGETABLES */
+
 /*
  *	Remove a range of hardware page-table entries.
  *	The entries given are the first (inclusive)
@@ -1777,9 +1817,9 @@ void pmap_remove_range(
 		i = ptes_per_vm_page;
 		lpte = cpte;
 		do {
+#ifdef	MACH_PV_PAGETABLES
 		    pmap_phys_attributes[pai] |=
 			*lpte & (PHYS_MODIFIED|PHYS_REFERENCED);
-#ifdef	MACH_PV_PAGETABLES
 		    update[ii].ptr = kv_to_ma(lpte);
 		    update[ii].val = 0;
 		    ii++;
@@ -1790,7 +1830,8 @@ void pmap_remove_range(
 			ii = 0;
 		    }
 #else	/* MACH_PV_PAGETABLES */
-		    *lpte = 0;
+		    pmap_phys_attributes[pai] |=
+			pte_fetch_clear(lpte) & (PHYS_MODIFIED|PHYS_REFERENCED);
 #endif	/* MACH_PV_PAGETABLES */
 		    lpte++;
 		} while (--i > 0);
@@ -1989,13 +2030,14 @@ void pmap_page_protect(
 			int	i = ptes_per_vm_page;
 
 			do {
+#ifdef	MACH_PV_PAGETABLES
 			    pmap_phys_attributes[pai] |=
 				*pte & (PHYS_MODIFIED|PHYS_REFERENCED);
-#ifdef	MACH_PV_PAGETABLES
 			    if (!hyp_mmu_update_pte(kv_to_ma(pte++), 0))
 			    	panic("%s:%d could not clear pte %p\n",__FILE__,__LINE__,pte-1);
 #else	/* MACH_PV_PAGETABLES */
-			    *pte++ = 0;
+			    pmap_phys_attributes[pai] |=
+				pte_fetch_clear(pte++) & (PHYS_MODIFIED|PHYS_REFERENCED);
 #endif	/* MACH_PV_PAGETABLES */
 			} while (--i > 0);
 		    }
@@ -2030,7 +2072,7 @@ void pmap_page_protect(
 			if (!hyp_mmu_update_pte(kv_to_ma(pte), *pte & ~INTEL_PTE_WRITE))
 			    	panic("%s:%d could not disable write on pte %p\n",__FILE__,__LINE__,pte);
 #else	/* MACH_PV_PAGETABLES */
-			*pte &= ~INTEL_PTE_WRITE;
+			pte_clear_bits(pte, INTEL_PTE_WRITE);
 #endif	/* MACH_PV_PAGETABLES */
 			pte++;
 		    } while (--i > 0);
@@ -2139,7 +2181,7 @@ void pmap_protect(
 			    i = 0;
 			}
 #else	/* MACH_PV_PAGETABLES */
-			*spte &= ~INTEL_PTE_WRITE;
+			pte_clear_bits(spte, INTEL_PTE_WRITE);
 #endif	/* MACH_PV_PAGETABLES */
 		    }
 		    spte++;
@@ -2394,13 +2436,13 @@ Retry:
 		template |= INTEL_PTE_WIRED;
 	    i = ptes_per_vm_page;
 	    do {
+#ifdef	MACH_PV_PAGETABLES
 		if (*pte & INTEL_PTE_MOD)
 		    template |= INTEL_PTE_MOD;
-#ifdef	MACH_PV_PAGETABLES
 		if (!hyp_mmu_update_pte(kv_to_ma(pte), pa_to_ma(template)))
 			panic("%s:%d could not set pte %p to %llx\n",__FILE__,__LINE__,pte,template);
 #else	/* MACH_PV_PAGETABLES */
-		WRITE_PTE(pte, template)
+		pte_update(pte, template);
 #endif	/* MACH_PV_PAGETABLES */
 		pte++;
 		pte_increment_pa(template);
@@ -2605,7 +2647,11 @@ void pmap_change_wiring(
 	    map->stats.wired_count++;
 	    i = ptes_per_vm_page;
 	    do {
+#ifdef	MACH_PV_PAGETABLES
 		*pte++ |= INTEL_PTE_WIRED;
+#else	/* MACH_PV_PAGETABLES */
+		pte_set_bits(pte++, INTEL_PTE_WIRED);
+#endif	/* MACH_PV_PAGETABLES */
 	    } while (--i > 0);
 	}
 	else if (!wired && (*pte & INTEL_PTE_WIRED)) {
@@ -2619,7 +2665,7 @@ void pmap_change_wiring(
 		if (!(hyp_mmu_update_pte(kv_to_ma(pte), *pte & ~INTEL_PTE_WIRED)))
 			panic("%s:%d could not wire down pte %p\n",__FILE__,__LINE__,pte);
 #else	/* MACH_PV_PAGETABLES */
-		*pte &= ~INTEL_PTE_WIRED;
+		pte_clear_bits(pte, INTEL_PTE_WIRED);
 #endif	/* MACH_PV_PAGETABLES */
 		pte++;
 	    } while (--i > 0);
@@ -3088,7 +3134,7 @@ phys_attribute_clear(
 			if (!(hyp_mmu_update_pte(kv_to_ma(pte), *pte & ~bits)))
 			    panic("%s:%d could not clear bits %x from pte %p\n",__FILE__,__LINE__,bits,pte);
 #else	/* MACH_PV_PAGETABLES */
-			*pte &= ~bits;
+			pte_clear_bits(pte, bits);
 #endif	/* MACH_PV_PAGETABLES */
 		    } while (--i > 0);
 		}
