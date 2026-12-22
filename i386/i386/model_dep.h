@@ -41,6 +41,10 @@ extern void machine_init (void);
 /* Conserve power on processor CPU.  */
 extern void machine_idle (int cpu);
 
+/* Called at splsched by the idle thread, which came from spl0: go back to
+   spl0 and halt until the next interrupt, unless there is work. */
+extern void machine_halt_if_idle (int cpu);
+
 extern void resettodr (void);
 
 extern void startrtclock (void);
