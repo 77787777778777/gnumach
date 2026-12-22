@@ -260,7 +260,8 @@ USER_TESTS := \
 	tests/test-thread-state-fp \
 	tests/test-pte-dirty \
 	tests/test-thread-self-state-fp \
-	tests/test-thread-wait-race
+	tests/test-thread-wait-race \
+	tests/test-thread-abort-race
 
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 

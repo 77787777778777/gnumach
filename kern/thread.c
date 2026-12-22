@@ -1211,12 +1211,19 @@ void	thread_halt_self(continuation_t continuation)
 	} else {
 		/*
 		 *	Thread was asked to halt - show that it
-		 *	has done so.
+		 *	has done so.  A halt which fails withdraws
+		 *	the request and releases the thread, which may
+		 *	happen after we have seen it: the thread must
+		 *	not be marked halted then, as it is no longer
+		 *	suspended.  While AST_HALT is set, the halter
+		 *	holds the thread suspended.
 		 */
 		s = splsched();
 		thread_lock(thread);
-		thread->state |= TH_HALTED;
-		thread_ast_clear(thread, AST_HALT);
+		if (thread->ast & AST_HALT) {
+			thread->state |= TH_HALTED;
+			thread_ast_clear(thread, AST_HALT);
+		}
 		thread_unlock(thread);
 		splx(s);
 		counter(c_thread_halt_self_block++);
