@@ -1002,10 +1002,14 @@ kern_return_t thread_halt(
 		 *	operation can never cause a deadlock.)
 		 */
 		if (cur_thread->ast & AST_HALT) {
-			thread_wakeup_with_result(TH_EV_WAKE_ACTIVE(cur_thread),
-				THREAD_INTERRUPTED);
+			/*
+			 *	The thread may be among those waiting, and
+			 *	waking it takes its lock.
+			 */
 			thread_unlock(thread);
 			thread_unlock(cur_thread);
+			thread_wakeup_with_result(TH_EV_WAKE_ACTIVE(cur_thread),
+				THREAD_INTERRUPTED);
 			(void) splx(s);
 			return KERN_FAILURE;
 		}
@@ -1039,9 +1043,19 @@ kern_return_t thread_halt(
 	 *	Fail if wait interrupted and must_halt is false.
 	 */
 	while ((thread->ast & AST_HALT) && (!(thread->state & TH_HALTED))) {
-		thread->wake_active = TRUE;
-		thread_sleep(TH_EV_WAKE_ACTIVE(thread),
-			simple_lock_addr(thread->lock), TRUE);
+		/* Declare the wait unlocked, then look again: see thread_dowait. */
+		thread_unlock(thread);
+		assert_wait(TH_EV_WAKE_ACTIVE(thread), TRUE);
+		thread_lock(thread);
+		if ((thread->ast & AST_HALT) && (!(thread->state & TH_HALTED))) {
+			thread->wake_active = TRUE;
+			thread_unlock(thread);
+			thread_block(thread_no_continuation);
+		}
+		else {
+			thread_unlock(thread);
+			clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
+		}
 
 		if (thread->state & TH_HALTED) {
 			(void) splx(s);
@@ -1079,9 +1093,9 @@ kern_return_t thread_halt(
 			s = splsched();
 			thread_lock(thread);
 			thread_ast_clear(thread, AST_HALT);
+			thread_unlock(thread);
 			thread_wakeup_with_result(TH_EV_WAKE_ACTIVE(thread),
 				THREAD_INTERRUPTED);
-			thread_unlock(thread);
 			(void) splx(s);
 
 			thread_release(thread);
@@ -1270,9 +1284,17 @@ thread_dowait(
 
 	need_wakeup = FALSE;
 	s = splsched();
-	thread_lock(thread);
 
 	for (;;) {
+	    /*
+	     *	Declare the wait before looking at the thread, and without
+	     *	holding its lock: assert_wait takes a wait queue lock and
+	     *	then the lock of the current thread, so that two threads
+	     *	waiting for each other would deadlock.  A thread which stops
+	     *	after we have looked at it finds the wait declared.
+	     */
+	    assert_wait(TH_EV_WAKE_ACTIVE(thread), TRUE);
+	    thread_lock(thread);
 	    switch (thread->state & TH_SCHED_STATE) {
 		case			TH_SUSP:
 		case	      TH_WAIT | TH_SUSP:
@@ -1318,13 +1340,12 @@ thread_dowait(
 		     *	Check for failure if interrupted.
 		     */
 		    thread->wake_active = TRUE;
-		    thread_sleep(TH_EV_WAKE_ACTIVE(thread),
-				simple_lock_addr(thread->lock), TRUE);
-		    thread_lock(thread);
+		    thread_unlock(thread);
+		    thread_block(thread_no_continuation);
 		    if ((current_thread()->wait_result != THREAD_AWAKENED) &&
 			    !must_halt) {
 			ret = KERN_FAILURE;
-			break;
+			goto out;
 		    }
 
 		    /*
@@ -1335,10 +1356,12 @@ thread_dowait(
 	    /*
 	     *	Thread is stopped at this point.
 	     */
+	    thread_unlock(thread);
+	    clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
 	    break;
 	}
 
-	thread_unlock(thread);
+out:
 	(void) splx(s);
 
 	if (need_wakeup)
@@ -1380,9 +1403,18 @@ kern_return_t thread_suspend(
 	thread_lock(thread);
 	/* Wait for thread to get interruptible */
 	while (thread->state & TH_UNINT) {
-		assert_wait(TH_EV_STATE(thread), TRUE);
+		/* Declare the wait unlocked, then look again: see thread_dowait. */
 		thread_unlock(thread);
-		thread_block(thread_no_continuation);
+		assert_wait(TH_EV_STATE(thread), TRUE);
+		thread_lock(thread);
+		if (thread->state & TH_UNINT) {
+			thread_unlock(thread);
+			thread_block(thread_no_continuation);
+		}
+		else {
+			thread_unlock(thread);
+			clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
+		}
 		thread_lock(thread);
 	}
 	if (thread->user_stop_count++ == 0) {
@@ -1839,9 +1871,20 @@ thread_freeze(thread_t thread)
 	s = splsched();
 	thread_lock(thread);
 	while (thread->may_assign == FALSE) {
-		thread->assign_active = TRUE;
-		thread_sleep((event_t) &thread->assign_active,
-			simple_lock_addr(thread->lock), FALSE);
+		/* Declare the wait unlocked, then look again: see thread_dowait. */
+		thread_unlock(thread);
+		assert_wait((event_t) &thread->assign_active, FALSE);
+		thread_lock(thread);
+		if (thread->may_assign == FALSE) {
+			thread->assign_active = TRUE;
+			thread_unlock(thread);
+		}
+		else {
+			thread_unlock(thread);
+			clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
+		}
+		/* Also without a wait: this ends the uninterruptible state.  */
+		thread_block(thread_no_continuation);
 		thread_lock(thread);
 	}
 	thread->may_assign = FALSE;
@@ -1857,15 +1900,16 @@ thread_unfreeze(
 	thread_t	thread)
 {
 	spl_t 	s;
+	boolean_t	wakeup;
 
 	s = splsched();
 	thread_lock(thread);
 	thread->may_assign = TRUE;
-	if (thread->assign_active) {
-		thread->assign_active = FALSE;
-		thread_wakeup((event_t)&thread->assign_active);
-	}
+	wakeup = thread->assign_active;
+	thread->assign_active = FALSE;
 	thread_unlock(thread);
+	if (wakeup)
+		thread_wakeup((event_t)&thread->assign_active);
 	splx(s);
 }
 
@@ -1886,6 +1930,7 @@ thread_doassign(
 	processor_set_t			pset;
 	boolean_t			old_empty, new_empty;
 	boolean_t			recompute_pri = FALSE;
+	boolean_t			wakeup;
 	spl_t				s;
 	
 	/*
@@ -1974,15 +2019,16 @@ Restart:
 	if (recompute_pri)
 		compute_priority(thread, TRUE);
 
+	wakeup = FALSE;
 	if (release_freeze) {
 		thread->may_assign = TRUE;
-		if (thread->assign_active) {
-			thread->assign_active = FALSE;
-			thread_wakeup((event_t)&thread->assign_active);
-		}
+		wakeup = thread->assign_active;
+		thread->assign_active = FALSE;
 	}
 
 	thread_unlock(thread);
+	if (wakeup)
+		thread_wakeup((event_t)&thread->assign_active);
 	splx(s);
 
 	pset_deallocate(pset);
