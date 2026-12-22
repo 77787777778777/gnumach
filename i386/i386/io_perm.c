@@ -275,10 +275,8 @@ io_perm_update_interrupt (void)
     return;
 
   /*
-   * The sender keeps the target task's bitmap lock until this handler
-   * acknowledges the request, so the bitmap cannot change during the copy.
-   * Taking that lock here could deadlock when the IPI interrupts the same
-   * CPU while it already holds the lock.
+   * The sender holds io_perm_update_lock to exclude other writers.
+   * A nonempty bitmap cannot be reclaimed by machine_task_collect.
    */
   if (current_task () == target_task)
     update_ktss_iopb ((unsigned char *) request->iopb, request->size);
@@ -288,7 +286,7 @@ io_perm_update_interrupt (void)
 }
 
 static void
-io_perm_update_remote (task_t target_task)
+io_perm_update_remote (task_t target_task, unsigned char *iopb, io_port_t size)
 {
   boolean_t notified[NCPUS];
   unsigned int sequences[NCPUS];
@@ -317,8 +315,8 @@ io_perm_update_remote (task_t target_task)
       request->sequence = 0;
       __sync_synchronize ();
       request->task = target_task;
-      request->iopb = target_task->machine.iopb;
-      request->size = target_task->machine.iopb_size;
+      request->iopb = iopb;
+      request->size = size;
       __sync_synchronize ();
       request->sequence = sequence;
       __sync_synchronize ();
@@ -450,14 +448,16 @@ i386_io_perm_modify (task_t target_task, io_perm_t io_perm, boolean_t enable)
       target_task->machine.iopb_size = iopb_size;
     }
 
+  iopb_size = target_task->machine.iopb_size;
   if (target_task == current_task())
-    update_ktss_iopb (iopb, target_task->machine.iopb_size);
+    update_ktss_iopb (iopb, iopb_size);
 
-#if NCPUS > 1
-  io_perm_update_remote (target_task);
-#endif
+  /* A CPU switching to this task takes iopb_lock with interrupts off.
+     Let it finish the switch before waiting for its IPI acknowledgement.
+     Keep writers serialized and never pass a reclaimable empty bitmap.  */
   simple_unlock (&target_task->machine.iopb_lock);
 #if NCPUS > 1
+  io_perm_update_remote (target_task, iopb_size ? iopb : NULL, iopb_size);
   simple_unlock (&io_perm_update_lock);
 #endif
   return KERN_SUCCESS;
