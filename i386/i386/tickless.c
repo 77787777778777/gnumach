@@ -29,9 +29,11 @@
 
 #if	MACH_TICKLESS
 
+#include <i386/model_dep.h>
+#include <kern/cpu_number.h>
+
 #if	NCPUS > 1 && defined(APIC)
 #include <i386/apic.h>
-#include <kern/cpu_number.h>
 
 /* Per CPU stop state on the application processors.  Only the
  * local CPU touches its own slot, under splsched, so no lock is
@@ -116,8 +118,10 @@ tk_arm(void)
  * Idle entry from machine_idle, at spl0 with nothing runnable.
  * Returns TRUE when the tick is managed here and the caller must not
  * hlt on its own.  The order is the one the design fixes: decide
- * under splsched, stop the tick by arming, drop to spl0, hlt.  Any
- * interrupt wakes the hlt and the idle loop rechecks at its top.
+ * under splsched, stop the tick by arming, then drop to spl0 and hlt
+ * with no window for an interrupt in between, so that neither a wakeup
+ * nor the one-shot itself is taken before the hlt.  Any interrupt
+ * wakes the hlt and the idle loop rechecks at its top.
  */
 int
 tickless_machine_idle(void)
@@ -148,9 +152,7 @@ tickless_machine_idle(void)
 			tk_ap_stopped[cpu_number()] = 1;
 			lapic->lvt_timer.r |= LAPIC_DISABLE;
 		}
-		splx(s);
-
-		asm volatile("hlt" : : : "memory");
+		machine_halt_if_idle(cpu_number());
 		return 1;
 	}
 #endif	/* NCPUS > 1 && APIC */
@@ -179,9 +181,7 @@ tickless_machine_idle(void)
 		 * channel needs a fresh count.  */
 		tk_arm();
 
-	splx(s);
-
-	asm volatile("hlt" : : : "memory");
+	machine_halt_if_idle(cpu_number());
 	return 1;
 }
 

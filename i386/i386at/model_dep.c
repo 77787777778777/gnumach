@@ -50,6 +50,7 @@
 #include <kern/mach_clock.h>
 #include <kern/macros.h>
 #include <kern/printf.h>
+#include <kern/sched_prim.h>
 #include <kern/startup.h>
 #include <kern/smp.h>
 #include <sys/types.h>
@@ -295,6 +296,29 @@ void machine_init(void)
 /* Conserve power on processor CPU.  */
 #include <i386/tickless.h>
 
+#ifndef	MACH_HYP
+/*
+ * Called at splsched by the idle thread of CPU, which came from spl0:
+ * go back to spl0 and halt until the next interrupt, unless there is
+ * something to do already.
+ *
+ * Whoever gives an idle processor work does so before sending it an
+ * interrupt, and that interrupt leaves no other trace.  So the look for
+ * work must be done with interrupts off, and they must stay off until
+ * the hlt: sti takes effect after the instruction which follows it.
+ */
+void machine_halt_if_idle (int cpu)
+{
+  if (idle_has_work (cpu))
+    (void) spl0 ();
+  else
+    {
+      curr_ipl[cpu] = SPL0;
+      asm volatile ("sti; hlt" : : : "memory");
+    }
+}
+#endif	/* MACH_HYP */
+
 void machine_idle (int cpu)
 {
 #ifdef	MACH_HYP
@@ -305,7 +329,8 @@ void machine_idle (int cpu)
   if (tickless_machine_idle ())
     return;
 #endif
-  asm volatile ("hlt" : : : "memory");
+  (void) splsched ();
+  machine_halt_if_idle (cpu);
 #endif	/* MACH_HYP */
 }
 
@@ -324,7 +349,7 @@ void halt_cpu(void)
 #else	/* MACH_HYP */
 	asm volatile("cli");
 	while (TRUE)
-	  machine_idle (cpu_number ());
+	  asm volatile ("hlt" : : : "memory");
 #endif	/* MACH_HYP */
 }
 
@@ -369,7 +394,7 @@ halt_system(halt_action_t action)
 	    (void) spl0();
 	}
 	while (TRUE)
-	  machine_idle (cpu_number ());
+	  asm volatile ("hlt" : : : "memory");
 }
 
 void halt_all_cpus(void)

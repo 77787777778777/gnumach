@@ -256,6 +256,7 @@ USER_TESTS := \
 	tests/test-oolports \
 	tests/test-task \
 	tests/test-threads \
+	tests/test-idle-wakeup \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
 	tests/test-pte-dirty \
