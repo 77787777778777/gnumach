@@ -464,8 +464,11 @@ kern_return_t gsync_wake (task_t task,
           *(unsigned int *)addr = val;
 
           /* Note that the call to 'vm_map_remove' will unreference
-           * the VM object, so we don't have to do it ourselves. */
-          vm_map_remove (kernel_map, addr, addr + sizeof (int));
+           * the VM object, so we don't have to do it ourselves.  Remove
+           * the whole page: a part of it would leave the rest of the
+           * mapping, and its references to the object, behind. */
+          paddr = trunc_page (addr);
+          vm_map_remove (kernel_map, paddr, paddr + PAGE_SIZE);
         }
       else if (copyout (&val, (void *) addr, 4))
         {
