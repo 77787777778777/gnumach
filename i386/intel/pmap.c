@@ -2839,6 +2839,12 @@ void pmap_collect(pmap_t p)
 					} while (--i > 0);
 				    }
 
+				    /*
+				     * Processors using the pmap can walk the
+				     * pte page until their TLBs are flushed.
+				     */
+				    PMAP_UPDATE_TLBS(p, VM_MIN_USER_ADDRESS, VM_MAX_USER_ADDRESS);
+
 				    PMAP_READ_UNLOCK(p, spl);
 
 				    /*
@@ -2858,8 +2864,6 @@ void pmap_collect(pmap_t p)
 	}
 #endif /* __x86_64__ */
 #endif /* PAE */
-
-	PMAP_UPDATE_TLBS(p, VM_MIN_USER_ADDRESS, VM_MAX_USER_ADDRESS);
 
 	PMAP_READ_UNLOCK(p, spl);
 	return;
