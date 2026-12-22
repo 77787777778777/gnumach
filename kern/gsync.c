@@ -64,7 +64,6 @@ struct gsync_waiter
 {
   struct list link;
   union gsync_key key;
-  thread_t waiter;
 };
 
 /* Needed data for temporary mappings. */
@@ -343,7 +342,6 @@ again:
 
   /* Finally, add ourselves to the list and go to sleep. */
   list_add (runp->prev, runp, &w.link);
-  w.waiter = current_thread ();
 
   natural_t sub_ticks = timed ? recheck_ticks : next_recheck_ticks;
 
@@ -362,24 +360,37 @@ again:
       if ((unsigned long) remaining < sub_ticks)
         sub_ticks = (natural_t) remaining;
     }
+  /* Sleep on an event only this waiter has, so that a waker can reach
+     us while we wait for it and at no other time.  Once the wait is
+     over, the thread may sleep again, for the bucket lock. */
+  assert_wait ((event_t) &w, TRUE);
   /* set_timeout adds +1 per arm; arm a tick short so slices
      sum to the budget/deadline (sub_ticks >= 1 here). */
-  thread_will_wait_with_ticks (w.waiter, sub_ticks - 1);
+  thread_set_timeout (sub_ticks - 1);
 
   kmutex_unlock (&hbp->lock);
   thread_block (thread_no_continuation);
 
-  /* We're back. */
+  /* We're back.  Read the outcome now: taking the lock below can sleep,
+     which overwrites it. */
+  int result = current_thread()->wait_result;
   kern_return_t ret = KERN_SUCCESS;
-  if (current_thread()->wait_result != THREAD_AWAKENED)
+  if (result != THREAD_AWAKENED)
     {
       /* We were interrupted or timed out. */
       kmutex_lock (&hbp->lock, FALSE);
-      if (!list_node_unlinked (&w.link))
+      if (list_node_unlinked (&w.link))
+        /* A waker took us off the list first and has spent its wake
+           on us, so report that. */
+        result = THREAD_AWAKENED;
+      else
         list_remove (&w.link);
       kmutex_unlock (&hbp->lock);
+    }
 
-      if (current_thread()->wait_result == THREAD_TIMED_OUT)
+  if (result != THREAD_AWAKENED)
+    {
+      if (result == THREAD_TIMED_OUT)
         {
           /* Slice expired: re-read the word and re-sleep, unless
              timed out for real (deadline check at arm time). */
@@ -394,8 +405,7 @@ again:
         }
 
       /* Map the error code. */
-      ret = current_thread()->wait_result == THREAD_INTERRUPTED ?
-        KERN_INTERRUPTED : KERN_TIMEDOUT;
+      ret = result == THREAD_INTERRUPTED ? KERN_INTERRUPTED : KERN_TIMEDOUT;
     }
 
 out:
@@ -408,10 +418,12 @@ static inline struct list*
 dequeue_waiter (struct list *nodep)
 {
   struct list *nextp = list_next (nodep);
+  struct gsync_waiter *w = node_to_waiter (nodep);
   list_remove (nodep);
   list_node_init (nodep);
-  clear_wait (node_to_waiter(nodep)->waiter,
-    THREAD_AWAKENED, FALSE);
+  /* Wakes the waiter only if it still sleeps in gsync_wait; if its wait
+     is over already, it finds itself off the list instead. */
+  thread_wakeup_one ((event_t) w);
   return (nextp);
 }
 
