@@ -254,6 +254,7 @@ USER_TESTS := \
 	tests/test-vm \
 	tests/test-syscalls \
 	tests/test-machmsg \
+	tests/test-msg-rcv-buffer \
 	tests/test-oolports \
 	tests/test-task \
 	tests/test-threads \
