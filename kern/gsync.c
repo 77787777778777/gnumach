@@ -385,6 +385,10 @@ kern_return_t gsync_wait (task_t task, vm_offset_t addr,
   else if ((flags & GSYNC_QUAD) && addr + 4 >= vm_map_max (task->map))
     /* The second word is outside of the address space. */
     return (KERN_INVALID_ADDRESS);
+  else if ((flags & GSYNC_QUAD) && task != current_task () &&
+      trunc_page (addr) != trunc_page (addr + 4))
+    /* We only map one page of another task. */
+    return (KERN_INVALID_ADDRESS);
 
   struct gsync_word word;
   gsync_word_init (&word, task, addr, VM_PROT_READ, TRUE);

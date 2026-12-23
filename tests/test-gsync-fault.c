@@ -45,6 +45,7 @@
 
 #ifndef GSYNC_QUAD
 # define GSYNC_QUAD	0x02
+# define GSYNC_TIMED	0x04
 # define GSYNC_MUTATE	0x10
 #endif
 
@@ -611,6 +612,27 @@ static void test_error(const char *name, int number, bool own)
   check(name, "fails", returned(c) && c->result == KERN_INVALID_ADDRESS);
 }
 
+/* A pair of words in two pages of another task.  The kernel looks at one page
+   of another task only, so it must not take the second word from whatever comes
+   next in its own memory.  */
+static void test_pair_in_another_task(void)
+{
+  const char *name = "wait in another task for two words in two pages";
+  vm_address_t addr = 0;
+  task_t task;
+  int err = task_create(mach_task_self(), TRUE, &task);
+
+  ASSERT_RET(err, "task_create");
+  begin(name);
+  err = vm_allocate(task, &addr, 2 * vm_page_size, TRUE);
+  ASSERT_RET(err, "vm_allocate");
+  err = gsync_wait(task, addr + vm_page_size - sizeof(int), 0, 0, 100,
+                   GSYNC_QUAD | GSYNC_TIMED);
+  if (err != KERN_INVALID_ADDRESS)
+    printf("the wait returned 0x%x\n", err);
+  check(name, "is refused", err == KERN_INVALID_ADDRESS);
+}
+
 static void prepare(void)
 {
   vm_address_t shared = 0;
@@ -654,6 +676,7 @@ int main(int argc, char *argv[], int envc, char *envp[])
   /* And here it may crash. */
   test_error("wait for a page with an error", 10, true);
   test_error("wait in another task for a page with an error", 11, false);
+  test_pair_in_another_task();
 
   finish();
   return 0;
