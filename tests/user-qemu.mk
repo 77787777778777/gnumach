@@ -295,6 +295,7 @@ USER_TESTS := \
 	tests/test-vm-fault-suspend \
 	tests/test-vm-fault-wakeup \
 	tests/test-vm-proxy-dead \
+	tests/test-vm-proxy-nested \
 	tests/test-syscalls \
 	tests/test-write-protect \
 	tests/test-wire-future \
