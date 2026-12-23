@@ -1398,7 +1398,15 @@ static kern_return_t vm_object_copy_call(
 	 */
 
 	new_object = vm_object_enter(new_memory_object, size, FALSE);
-	assert(new_object);
+	if (new_object == VM_OBJECT_NULL) {
+		/*
+		 *	The memory manager has destroyed the port already.
+		 */
+
+		ipc_port_release_send(new_memory_object);
+		vm_object_deallocate(src_object);
+		return KERN_MEMORY_FAILURE;
+	}
 	new_object->shadow = src_object;
 	new_object->shadow_offset = src_offset;
 
@@ -1959,6 +1967,9 @@ void vm_object_destroy(
  *		Find a VM object corresponding to the given
  *		pager; if no such object exists, create one,
  *		and initialize the pager.
+ *	Returns:
+ *		VM_OBJECT_NULL if the port cannot be a pager, or
+ *		is dead.
  */
 vm_object_t vm_object_enter(
 	ipc_port_t	pager,
@@ -1983,6 +1994,22 @@ restart:
 
 	vm_object_cache_lock();
 	for (;;) {
+		/*
+		 *	The port can be dead: a proxy keeps a right to it.
+		 *	It still has its type then, but the object is
+		 *	gone.  If the port dies after this check, its object
+		 *	stays until vm_object_destroy gets the cache lock.
+		 *
+		 *	Do not lock the port for this.  It may be of any
+		 *	type, and vm_object_lookup takes the lock of a
+		 *	request port before the cache lock.
+		 */
+
+		if (!ip_active(pager)) {
+			po = IKOT_NONE;
+			break;
+		}
+
 		po = ip_kotype(pager);
 
 		/*
@@ -2025,14 +2052,31 @@ restart:
 		} else {
 			/*
 			 *	Lookup failed twice, and we have something
-			 *	to insert; set the object.
+			 *	to insert; set the object, and copy the
+			 *	naked send right we were given, unless the
+			 *	port has died.
 			 */
 
-			ipc_kobject_set(pager,
+			ip_lock(pager);
+			if (!ip_active(pager)) {
+				ip_unlock(pager);
+				break;
+			}
+			ipc_kobject_set_locked(pager,
 					(ipc_kobject_t) new_object,
 					IKOT_PAGER);
+			assert(pager->ip_srights > 0);
+			ip_reference(pager);
+			pager->ip_srights++;
+			ip_unlock(pager);
+
+			new_object->pager_created = TRUE;
+			new_object->pager = pager;
+
 			new_object = VM_OBJECT_NULL;
 			must_init = TRUE;
+			po = IKOT_PAGER;
+			break;
 		}
 	}
 
@@ -2074,16 +2118,19 @@ restart:
 		return(object);
 
 	if (must_init) {
-		/*
-		 *	Copy the naked send right we were given.
-		 */
+		if (internal) {
+			/*
+			 *	Copy the naked send right we were given.
+			 *	The caller has made the port and still
+			 *	holds the receive right.
+			 */
 
-		pager = ipc_port_copy_send(pager);
-		if (!IP_VALID(pager))
-			panic("vm_object_enter: port died"); /* XXX */
+			pager = ipc_port_copy_send(pager);
+			assert(IP_VALID(pager));
 
-		object->pager_created = TRUE;
-		object->pager = pager;
+			object->pager_created = TRUE;
+			object->pager = pager;
+		}
 
 		/*
 		 *	Allocate request port.

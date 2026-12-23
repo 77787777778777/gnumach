@@ -253,6 +253,7 @@ USER_TESTS := \
 	tests/test-mach_port \
 	tests/test-vm \
 	tests/test-vm-pager-create \
+	tests/test-vm-proxy-dead \
 	tests/test-syscalls \
 	tests/test-machmsg \
 	tests/test-msg-rcv-buffer \
