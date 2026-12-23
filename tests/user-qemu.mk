@@ -251,6 +251,7 @@ USER_TESTS := \
 	tests/test-gsync \
 	tests/test-mach_port \
 	tests/test-vm \
+	tests/test-vm-pager-create \
 	tests/test-syscalls \
 	tests/test-machmsg \
 	tests/test-oolports \
