@@ -95,6 +95,22 @@ map_proxy (mach_port_t proxy, vm_offset_t offset, unsigned int pages,
                  proxy, offset, FALSE, prot, prot, VM_INHERIT_NONE);
 }
 
+/* The number at the start of a page of another task.  */
+static int
+word_of_task (task_t task, vm_address_t addr, unsigned int page)
+{
+  vm_offset_t data;
+  mach_msg_type_number_t count;
+  int value;
+
+  ASSERT_RET (vm_read (task, addr + page * vm_page_size, vm_page_size,
+                       &data, &count), "vm_read");
+  value = *(volatile int *) data;
+  ASSERT_RET (vm_deallocate (mach_task_self (), data, count),
+              "vm_deallocate");
+  return value;
+}
+
 /* What a server does which passes on a part of a device's memory.  */
 static const char *
 device_mapping (void)
@@ -170,6 +186,94 @@ address_before (void)
 }
 
 static const char *
+copied_before (void)
+{
+  vm_address_t base = allocate (2, 400), addr;
+  mach_port_t proxy;
+  task_t child;
+
+  CALL (task_create (mach_task_self (), TRUE, &child));
+  CALL (create_proxy (base, RW, 2, &proxy));
+  CALL (map_proxy (proxy, 0, 2, RW, &addr));
+  EXPECT (*word (base, 0) == 400 && *word (addr, 1) == 401,
+          "it shows something else");
+
+  *word (addr, 0) = 1;
+  EXPECT (word_of_task (child, base, 0) == 400,
+          "a write through it changed the copy");
+  EXPECT (*word (base, 0) == 1, "a write through it missed the region");
+  *word (base, 1) = 2;
+  EXPECT (*word (addr, 1) == 2, "it does not show a write to the region");
+  EXPECT (word_of_task (child, base, 1) == 401,
+          "a write to the region changed the copy");
+  CALL (task_terminate (child));
+  return 0;
+}
+
+static const char *
+written_after_copy (void)
+{
+  vm_address_t base = allocate (2, 500), addr;
+  mach_port_t proxy;
+  task_t child;
+
+  CALL (task_create (mach_task_self (), TRUE, &child));
+  CALL (create_proxy (base, VM_PROT_READ, 2, &proxy));
+  CALL (map_proxy (proxy, 0, 2, VM_PROT_READ, &addr));
+  EXPECT (*word (addr, 0) == 500, "it shows something else");
+  *word (base, 0) = 1;
+  EXPECT (*word (addr, 0) == 1, "it does not show a write to the region");
+  CALL (task_terminate (child));
+  return 0;
+}
+
+static const char *
+copied_later (void)
+{
+  vm_address_t base = allocate (2, 600), addr;
+  mach_port_t proxy;
+  task_t child;
+
+  CALL (create_proxy (base, RW, 2, &proxy));
+  CALL (map_proxy (proxy, 0, 2, RW, &addr));
+  EXPECT (*word (addr, 0) == 600, "it shows something else");
+  CALL (task_create (mach_task_self (), TRUE, &child));
+
+  *word (addr, 0) = 1;
+  EXPECT (word_of_task (child, base, 0) == 600,
+          "a write through it changed the copy");
+  EXPECT (*word (base, 0) == 1, "a write through it missed the region");
+  *word (base, 1) = 2;
+  EXPECT (*word (addr, 1) == 2, "it does not show a write to the region");
+  CALL (task_terminate (child));
+  return 0;
+}
+
+/* The region goes away and its copy stays.  Allocating memory after the copy
+   makes the kernel merge the objects of the copy.  */
+static const char *
+region_gone (void)
+{
+  vm_address_t base = allocate (2, 700), addr;
+  vm_address_t next = base + 2 * vm_page_size;
+  mach_port_t proxy;
+  task_t child;
+
+  CALL (create_proxy (base, RW, 2, &proxy));
+  CALL (task_create (mach_task_self (), TRUE, &child));
+  CALL (vm_deallocate (mach_task_self (), base, 2 * vm_page_size));
+  CALL (vm_allocate (child, &next, vm_page_size, FALSE));
+
+  CALL (map_proxy (proxy, 0, 2, RW, &addr));
+  EXPECT (*word (addr, 0) == 700, "it shows something else");
+  *word (addr, 0) = 1;
+  EXPECT (word_of_task (child, base, 0) == 700,
+          "a write through it changed the copy");
+  CALL (task_terminate (child));
+  return 0;
+}
+
+static const char *
 untouched_region (void)
 {
   vm_address_t base = allocate (2, 0), addr;
@@ -195,6 +299,10 @@ static const struct
   { "offset of the mapping", mapping_offset },
   { "end of the region", region_end },
   { "address before the region", address_before },
+  { "copied before", copied_before },
+  { "written after a copy", written_after_copy },
+  { "copied later", copied_later },
+  { "region gone", region_gone },
   /* The last one, because a kernel which gets it wrong crashes.  */
   { "untouched region", untouched_region },
 };

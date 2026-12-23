@@ -2436,9 +2436,17 @@ void vm_object_collapse(
 		 *
 		 *	XXX It may be sufficient for the backing
 		 *	XXX object to be temporary.
+		 *
+		 *		No proxy names the pager of the backing
+		 *		object: the pager would move to this
+		 *		object, and the proxy with it.  See
+		 *		vm_region_create_proxy, which also sets
+		 *		use_shared_copy.
 		 */
 	
 		if (!backing_object->internal ||
+		    (backing_object->use_shared_copy &&
+		     backing_object->pager_created) ||
 		    backing_object->paging_in_progress != 0) {
 			vm_object_unlock(backing_object);
 			return;
