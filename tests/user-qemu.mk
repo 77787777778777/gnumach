@@ -196,7 +196,8 @@ endif
 endif
 
 if enable_smp
-QEMU_OPTS += -smp 2
+QEMU_SMP = 2
+QEMU_OPTS += -smp $(QEMU_SMP)
 endif
 
 if PLATFORM_xen
@@ -261,9 +262,18 @@ USER_TESTS := \
 	tests/test-pte-dirty \
 	tests/test-thread-self-state-fp \
 	tests/test-thread-wait-race \
-	tests/test-thread-abort-race
+	tests/test-thread-abort-race \
+	tests/test-processor-sets \
+	tests/test-default-pset-cpus \
+	tests/test-default-pset-cpus-all
 
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
+
+# The same checks with two of four processors in the default set, and with
+# more processors asked for than there are.
+tests/test-default-pset-cpus: QEMU_SMP = 4
+tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 #
 # helpers for interactive test run and debug

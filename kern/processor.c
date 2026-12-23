@@ -42,6 +42,7 @@
 #include <kern/machine.h>
 #include <kern/processor.h>
 #include <kern/sched.h>
+#include <kern/smp.h>
 #include <kern/task.h>
 #include <kern/thread.h>
 #include <kern/ipc_host.h>
@@ -124,7 +125,13 @@ void pset_sys_init(void)
 	    }
 	}
 
-	processor_set_create(&realhost, &slave_pset, &slave_pset);
+	/*
+	 * The second set takes the processors which do not serve
+	 * default_pset.  Without the default_pset_cpus= option it is made
+	 * even when there is none.
+	 */
+	if (default_pset_cpus < smp_get_numcpus())
+		processor_set_create(&realhost, &slave_pset, &slave_pset);
 }
 #endif	/* MACH_HOST */
 
