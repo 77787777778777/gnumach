@@ -36,6 +36,10 @@
  */
 extern void cpu_up (int);
 
+/* From the default_pset_cpus= kernel option, at most the number of
+ * processors.  Below 1, only processor 0 serves default_pset. */
+extern int default_pset_cpus;
+
 /*
  *  processor_assign() changes the processor set that a processor is
  *  assigned to.  Any previous assignment in progress is overridden.
