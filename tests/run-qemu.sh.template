@@ -28,14 +28,25 @@ if PLATFORM_XEN && [ ! -e 'XEN_BIN' ]; then
 fi
 
 if which QEMU_BIN >/dev/null ; then
-    if ! timeout -v --foreground --kill-after=3 120s $cmd \
-            | tee $log | sed -n "/TEST_START_MARKER/"',$p' ; then
-        exit 10  # timeout
-    fi
+    # A pipeline has the status of its last command, and sh may lack
+    # pipefail, so the status of timeout is noted in a file.
+    echo 0 >$log.status
+    { timeout -v --foreground --kill-after=3 120s $cmd || echo $? >$log.status; } \
+        | tee $log | sed -n "/TEST_START_MARKER/"',$p'
+    read status <$log.status
+    rm -f $log.status
     if grep -qi 'TEST_FAILURE_MARKER' $log; then
         exit 99  # error marker found, test explicitely failed
     fi
     if ! grep -q 'TEST_SUCCESS_MARKER' $log; then
+        # 124: stopped at the time limit; 137: it then had to be killed.
+        # A kernel which panicked can stay that long, in the debugger or
+        # before it reboots, and counts as crashed.  Console lines can
+        # start with a carriage return.
+        case $status in
+            124 | 137) grep -q -e '^[[:space:]]*panic ' \
+                            -e '^[[:space:]]*db[{>]' $log || exit 10 ;;
+        esac
         exit 12  # missing reboot marker, maybe the kernel crashed
     fi
 else
