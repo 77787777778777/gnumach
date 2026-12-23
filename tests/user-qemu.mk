@@ -252,6 +252,7 @@ USER_TESTS := \
 	tests/test-gsync \
 	tests/test-gsync-timeout \
 	tests/test-timeout-long \
+	tests/test-gsync-fault \
 	tests/test-mach_port \
 	tests/test-vm \
 	tests/test-vm-pager-create \
