@@ -293,6 +293,7 @@ USER_TESTS := \
 	tests/test-clock-rate \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
+	tests/test-thread-switch \
 	tests/test-exception-reply-port \
 	tests/test-pte-dirty \
 	tests/test-thread-self-state-fp \
