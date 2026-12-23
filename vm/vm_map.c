@@ -5131,6 +5131,9 @@ kern_return_t	vm_region(
  *	belongs to, with MAX_PROTECTION limited by the region one, and returns
  *	it in *PORT.  If ADDRESS is not allocated, the proxy starts at the next
  *	region, as for vm_region.  LEN bytes from there have to be in the region.
+ *
+ *	Whoever maps the proxy shares the memory of the region.  Copies of the
+ *	region, made before or later, are not affected.
  */
 kern_return_t
 vm_region_create_proxy (task_t task, vm_address_t address,
@@ -5170,14 +5173,22 @@ vm_region_create_proxy (task_t task, vm_address_t address,
     return(KERN_INVALID_ARGUMENT);
   }
 
-  /* A region which nobody has touched has no object yet.  */
-  if (entry->object.vm_object == VM_OBJECT_NULL) {
+  /* The proxy gives access to the object itself.  So the region needs one,
+     and one which no copy of the region uses.  This is what vm_map_lookup
+     does for a write.  */
+  if (entry->object.vm_object == VM_OBJECT_NULL || entry->needs_copy) {
     if (vm_map_lock_read_to_write(task->map))
       goto retry;
 
-    entry->object.vm_object =
-      vm_object_allocate(entry->vme_end - entry->vme_start);
-    entry->offset = 0;
+    if (entry->object.vm_object == VM_OBJECT_NULL) {
+      entry->object.vm_object =
+	vm_object_allocate(entry->vme_end - entry->vme_start);
+      entry->offset = 0;
+    } else {
+      vm_object_shadow(&entry->object.vm_object, &entry->offset,
+		       entry->vme_end - entry->vme_start);
+    }
+    entry->needs_copy = FALSE;
 
     vm_map_lock_write_to_read(task->map);
   }
@@ -5186,6 +5197,9 @@ vm_region_create_proxy (task_t task, vm_address_t address,
 
   object = entry->object.vm_object;
   vm_object_lock(object);
+  /* The mappings of the proxy write to the object without the region knowing,
+     so later copies have to be made as for shared memory.  */
+  object->use_shared_copy = TRUE;
   /* Create a pager in case this is an internal object that does
      not yet have one. */
   vm_object_pager_create(object);
