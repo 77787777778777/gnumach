@@ -1651,35 +1651,28 @@ copyout_fail:
  * naturally, and the high halves are the do_not_use padding
  * user space ignores.
  *
- * Each move also needs a RETRY entry pointing at itself: a
- * demand fault that vm_fault satisfies retries the faulting
- * instruction via retry_table, unlike rep movs whose register
- * state already encodes progress.  Without it the same
- * instruction faults forever after the page is faulted in.  The
- * moves are absolute and idempotent, so re-execution is safe.
- * Numeric label 9 is reused per move; each RETRY/RECOVER pair
- * binds to the next 9: in text order, so it stands right before
- * the move which touches user memory: the load in copyin32, the
- * store in copyout32.
+ * Each instruction which touches user memory, the loads in copyin32
+ * and the stores in copyout32, needs its own RECOVER entry for the
+ * faults which vm_fault cannot satisfy.  It needs no RETRY entry:
+ * after a fault which vm_fault does satisfy, kernel_trap returns to
+ * the faulting instruction.  retry_table is for resuming elsewhere.
+ * Numeric label 9 is reused; each RECOVER binds to the next 9: in
+ * text order.
  */
 ENTRY(copyin32)
 	xchgq   %rsi,%rdi		/* Get user source and kernel destination */
 	movq	$VM_MAX_ADDRESS, %rcx
 	cmpq	%rcx,%rsi		/* Check segment limit by hand */
 	jae	copyin_fail
-	RETRY(9f)
 	RECOVER(copyin_fail)
 	movq	0(%rsi),%rcx
 	movq	%rcx,0(%rdi)
-	RETRY(9f)
 	RECOVER(copyin_fail)
 	movl	8(%rsi),%ecx		/* zero-extend remote name */
 	movq	%rcx,8(%rdi)
-	RETRY(9f)
 	RECOVER(copyin_fail)
 	movl	16(%rsi),%ecx		/* zero-extend local name */
 	movq	%rcx,16(%rdi)
-	RETRY(9f)
 	RECOVER(copyin_fail)
 	movq	24(%rsi),%rcx
 	movq	%rcx,24(%rdi)
@@ -1692,19 +1685,15 @@ ENTRY(copyout32)
 	cmpq	%rcx,%rdi		/* Check segment limit by hand */
 	jae	copyout_fail
 	movq	0(%rsi),%rcx
-	RETRY(9f)
 	RECOVER(copyout_fail)
 	movq	%rcx,0(%rdi)
 	movq	8(%rsi),%rcx
-	RETRY(9f)
 	RECOVER(copyout_fail)
 	movq	%rcx,8(%rdi)
 	movq	16(%rsi),%rcx
-	RETRY(9f)
 	RECOVER(copyout_fail)
 	movq	%rcx,16(%rdi)
 	movq	24(%rsi),%rcx
-	RETRY(9f)
 	RECOVER(copyout_fail)
 	movq	%rcx,24(%rdi)
 	xorq	%rax,%rax		/* return 0 for success */

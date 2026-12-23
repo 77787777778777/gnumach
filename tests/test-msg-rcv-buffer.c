@@ -188,6 +188,43 @@ static mach_msg_return_t call(vm_address_t buf, mach_msg_size_t size)
 		  MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
 }
 
+/* The kernel reads a bare header out of memory which it has to fault in
+   on the way, and out of memory which is not there.  */
+static void test_send(void)
+{
+  const mach_msg_size_t size = sizeof(mach_msg_header_t);
+  struct test_msg good;
+  mach_msg_header_t *header;
+  vm_address_t a;
+  mach_msg_return_t err;
+
+  printf("send\n");
+  /* The destination is on the page we write to, the end of the header on
+     a page which nobody has touched.  */
+  a = pages(2);
+  header = (mach_msg_header_t *) (a + vm_page_size - 16);
+  header->msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MAKE_SEND, 0);
+  header->msgh_size = size;
+  header->msgh_remote_port = queue;
+  err = mach_msg(header, MACH_SEND_MSG, size, 0, MACH_PORT_NULL,
+		 MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+  ASSERT_RET(err, "send running into an untouched page");
+  ASSERT_RET(receive((vm_address_t) &good, sizeof good, queue), "receive");
+  ASSERT(good.header.msgh_id == 0, "id of the received message");
+  drop(a, 2);
+
+  err = mach_msg(header, MACH_SEND_MSG, size, 0, MACH_PORT_NULL,
+		 MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+  ASSERT(err == MACH_SEND_INVALID_DATA, "send from an unmapped buffer");
+
+  /* All zeroes: read all right, then refused.  */
+  a = pages(1);
+  err = mach_msg((mach_msg_header_t *) a, MACH_SEND_MSG, size, 0,
+		 MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+  ASSERT(err == MACH_SEND_INVALID_HEADER, "send from an untouched page");
+  drop(a, 1);
+}
+
 static void test_receive(mach_msg_size_t size)
 {
   struct test_msg good;
@@ -298,6 +335,7 @@ int main(int argc, char *argv[], int envc, char *envp[])
 				    MACH_MSG_TYPE_MAKE_SEND), "insert_right");
   test_thread_start(mach_task_self(), serve, NULL);
 
+  test_send();
   for (i = 0; i < sizeof sizes / sizeof sizes[0]; i++)
     {
       test_receive(sizes[i]);
