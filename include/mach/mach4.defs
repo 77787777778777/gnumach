@@ -120,9 +120,10 @@ routine memory_object_create_proxy(
 		len		: rpc_vm_size_array_t;
 		out proxy	: mach_port_t);
 
-/* Gets a proxy to the region that ADDRESS belongs to, starting at the region
-   start, with MAX_PROTECTION and LEN limited by the region ones, and returns
-   it in *PORT.  */
+/* Gets a proxy to the LEN bytes from ADDRESS in the region that ADDRESS
+   belongs to, with MAX_PROTECTION limited by the region one, and returns it
+   in *PORT.  If ADDRESS is not allocated, the proxy starts at the next region.
+   Fails with KERN_INVALID_ARGUMENT if the region ends before that.  */
 routine vm_region_create_proxy(
 		task		: task_t;
 		address		: vm_address_t;
