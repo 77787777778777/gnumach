@@ -285,7 +285,9 @@ USER_TESTS := \
 	tests/test-default-pset-cpus \
 	tests/test-default-pset-cpus-all \
 	tests/test-clock-jump \
-	tests/test-clock-order
+	tests/test-clock-order \
+	tests/test-self-port \
+	tests/test-self-port-thread
 
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 
