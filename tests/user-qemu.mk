@@ -281,6 +281,7 @@ USER_TESTS := \
 	tests/test-vm-fault-wakeup \
 	tests/test-vm-proxy-dead \
 	tests/test-syscalls \
+	tests/test-write-protect \
 	tests/test-wire-future \
 	tests/test-vm-copy-reuse \
 	tests/test-vm-copy-zero \
