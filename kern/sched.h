@@ -97,14 +97,13 @@ MACRO_END
  *	whether context switch at same priority is ok.  For timeshareing
  *	it indicates whether preempt is ok.
  *
- *	Priority comparisons here are strict (<): a runnable thread
- *	only preempts the current thread when it strictly outranks
- *	it. Equal-priority peers share by quantum expiry and by
- *	voluntary blocking, not by preemption at every AST check
- *	after the first quantum. thread_setrun's wakeup preempt
- *	check is already strict, so this aligns both paths: fewer
- *	full context switches (each pays CR3 reload + TLB flush on
- *	a task change) for the same timeshare rotation.
+ *	The comparisons which depend on first_quantum have to be <=, not
+ *	<.  They are the only way in which computing threads of equal
+ *	priority take turns: at the end of a quantum thread_quantum_update
+ *	does no more than clear first_quantum.  With <, a thread whose
+ *	priority does not change keeps the processor from its equals.
+ *	thread_block sets first_quantum again, so an equal thread displaces
+ *	the running one at most once per quantum, not at every AST check.
  */
 
 #define csw_needed(thread, processor) ((thread)->state & TH_SUSP ||	\
@@ -112,12 +111,12 @@ MACRO_END
 	((thread)->policy == POLICY_TIMESHARE &&			\
 		(processor)->first_quantum == FALSE &&			\
 		(processor)->processor_set->runq.count > 0 &&		\
-		  (processor)->processor_set->runq.low <		\
+		  (processor)->processor_set->runq.low <=		\
 			(thread)->sched_pri) ||				\
 	((thread)->policy == POLICY_FIXEDPRI &&				\
 		(processor)->processor_set->runq.count > 0 &&		\
 		 ((((processor)->first_quantum == FALSE) &&		\
-		  ((processor)->processor_set->runq.low <		\
+		  ((processor)->processor_set->runq.low <=		\
 			(thread)->sched_pri)) ||			\
 		 ((processor)->processor_set->runq.low <		\
 			(thread)->sched_pri))))
@@ -127,7 +126,7 @@ MACRO_END
 		((processor)->runq.count > 0) ||			\
 		((processor)->first_quantum == FALSE &&			\
 		 ((processor)->processor_set->runq.count > 0 &&		\
-		  (processor)->processor_set->runq.low <		\
+		  (processor)->processor_set->runq.low <=		\
 			((thread)->sched_pri))))
 #endif	/* MACH_FIXPRI */
 
