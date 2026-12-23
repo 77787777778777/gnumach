@@ -255,6 +255,7 @@ USER_TESTS := \
 	tests/test-vm-pager-create \
 	tests/test-syscalls \
 	tests/test-machmsg \
+	tests/test-vm-proxy \
 	tests/test-msg-rcv-buffer \
 	tests/test-oolports \
 	tests/test-task \
