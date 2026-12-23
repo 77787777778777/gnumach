@@ -2141,6 +2141,15 @@ restart:
 		object->pager_initialized = TRUE;
 
 		vm_object_wakeup(object, VM_OBJECT_EVENT_INITIALIZED);
+
+		/*
+		 *	An object of the default pager became ready
+		 *	above, without waiting for the pager to say so.
+		 *	Wake whoever came before that.
+		 */
+		if (internal)
+			vm_object_wakeup(object,
+					 VM_OBJECT_EVENT_PAGER_READY);
 	} else {
 		vm_object_lock(object);
 	}
@@ -2187,15 +2196,20 @@ void vm_object_pager_create(
 	if (object->pager_created) {
 		/*
 		 *	Someone else got to it first...
-		 *	wait for them to finish initializing
+		 *	wait for them to finish initializing.
+		 *	The pageout daemon has no reference to the
+		 *	object, so prevent collapse or termination
+		 *	meanwhile, as below.
 		 */
 
+		vm_object_paging_begin(object);
 		while (!object->pager_initialized) {
 			vm_object_wait(	object,
-					VM_OBJECT_EVENT_PAGER_READY,
+					VM_OBJECT_EVENT_INITIALIZED,
 					FALSE);
 			vm_object_lock(object);
 		}
+		vm_object_paging_end(object);
 		return;
 	}
 
