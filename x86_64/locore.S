@@ -1654,11 +1654,13 @@ copyout_fail:
  * Each move also needs a RETRY entry pointing at itself: a
  * demand fault that vm_fault satisfies retries the faulting
  * instruction via retry_table, unlike rep movs whose register
- * state already encodes progress.  Without it the same load
- * faults forever after the page is faulted in.  The moves are
- * absolute and idempotent, so re-execution is safe.  Numeric
- * label 9 is reused per move; each RETRY/RECOVER pair binds to
- * the next 9: in text order.
+ * state already encodes progress.  Without it the same
+ * instruction faults forever after the page is faulted in.  The
+ * moves are absolute and idempotent, so re-execution is safe.
+ * Numeric label 9 is reused per move; each RETRY/RECOVER pair
+ * binds to the next 9: in text order, so it stands right before
+ * the move which touches user memory: the load in copyin32, the
+ * store in copyout32.
  */
 ENTRY(copyin32)
 	xchgq   %rsi,%rdi		/* Get user source and kernel destination */
@@ -1689,21 +1691,21 @@ ENTRY(copyout32)
 	movq	$VM_MAX_ADDRESS, %rcx
 	cmpq	%rcx,%rdi		/* Check segment limit by hand */
 	jae	copyout_fail
-	RETRY(9f)
-	RECOVER(copyout_fail)
 	movq	0(%rsi),%rcx
+	RETRY(9f)
+	RECOVER(copyout_fail)
 	movq	%rcx,0(%rdi)
-	RETRY(9f)
-	RECOVER(copyout_fail)
 	movq	8(%rsi),%rcx
+	RETRY(9f)
+	RECOVER(copyout_fail)
 	movq	%rcx,8(%rdi)
-	RETRY(9f)
-	RECOVER(copyout_fail)
 	movq	16(%rsi),%rcx
-	movq	%rcx,16(%rdi)
 	RETRY(9f)
 	RECOVER(copyout_fail)
+	movq	%rcx,16(%rdi)
 	movq	24(%rsi),%rcx
+	RETRY(9f)
+	RECOVER(copyout_fail)
 	movq	%rcx,24(%rdi)
 	xorq	%rax,%rax		/* return 0 for success */
 	ret
