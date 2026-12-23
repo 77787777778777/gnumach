@@ -257,6 +257,8 @@ clean-test-%:
 USER_TESTS := \
 	tests/test-hello \
 	tests/test-mach_host \
+	tests/test-self-port \
+	tests/test-self-port-thread \
 	tests/test-gsync \
 	tests/test-gsync-timeout \
 	tests/test-timeout-long \
