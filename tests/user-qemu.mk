@@ -257,6 +257,7 @@ USER_TESTS := \
 	tests/test-machmsg \
 	tests/test-msg-rcv-buffer \
 	tests/test-oolports \
+	tests/test-vm-proxy-nested \
 	tests/test-task \
 	tests/test-threads \
 	tests/test-idle-wakeup \
