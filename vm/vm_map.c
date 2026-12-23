@@ -5127,9 +5127,10 @@ kern_return_t	vm_region(
 /*
  *	vm_region_create_proxy:
  *
- *	Gets a proxy to the region that ADDRESS belongs to, starting at the
- *	region start, with MAX_PROTECTION and LEN limited by the region ones,
- *	and returns it in *PORT.
+ *	Gets a proxy to the LEN bytes from ADDRESS in the region that ADDRESS
+ *	belongs to, with MAX_PROTECTION limited by the region one, and returns
+ *	it in *PORT.  If ADDRESS is not allocated, the proxy starts at the next
+ *	region, as for vm_region.  LEN bytes from there have to be in the region.
  */
 kern_return_t
 vm_region_create_proxy (task_t task, vm_address_t address,
@@ -5146,12 +5147,14 @@ vm_region_create_proxy (task_t task, vm_address_t address,
   if (task == TASK_NULL)
     return(KERN_INVALID_ARGUMENT);
 
+ retry:
   vm_map_lock_read(task->map);
   if (!vm_map_lookup_entry(task->map, address, &tmp_entry)) {
     if ((entry = tmp_entry->vme_next) == vm_map_to_entry(task->map)) {
       vm_map_unlock_read(task->map);
       return(KERN_NO_SPACE);
     }
+    address = entry->vme_start;
   } else {
     entry = tmp_entry;
   }
@@ -5162,10 +5165,23 @@ vm_region_create_proxy (task_t task, vm_address_t address,
   }
 
   /* Limit the allowed protection and range to the entry ones */
-  if (len > entry->vme_end - entry->vme_start) {
+  if (len > entry->vme_end - address) {
     vm_map_unlock_read(task->map);
     return(KERN_INVALID_ARGUMENT);
   }
+
+  /* A region which nobody has touched has no object yet.  */
+  if (entry->object.vm_object == VM_OBJECT_NULL) {
+    if (vm_map_lock_read_to_write(task->map))
+      goto retry;
+
+    entry->object.vm_object =
+      vm_object_allocate(entry->vme_end - entry->vme_start);
+    entry->offset = 0;
+
+    vm_map_lock_write_to_read(task->map);
+  }
+
   max_protection &= entry->max_protection;
 
   object = entry->object.vm_object;
