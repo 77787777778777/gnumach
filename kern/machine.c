@@ -70,6 +70,12 @@ struct machine_slot	machine_slot[NCPUS];
 queue_head_t	action_queue;	/* assign/shutdown queue */
 def_simple_lock_data(,action_lock);
 
+/* From the default_pset_cpus= kernel option, at most the number of
+ * processors: processors 0 to this number minus one serve default_pset.
+ * Below 1, as without the option, only processor 0 does.  Set once during
+ * bootstrap, before the processor sets are made. */
+int default_pset_cpus;
+
 /*
  *	cpu_up:
  *
@@ -85,7 +91,8 @@ void cpu_up(int cpu)
 	processor = cpu_to_processor(cpu);
 	pset_lock(&default_pset);
 #if	MACH_HOST
-	pset_lock(slave_pset);
+	if (slave_pset != PROCESSOR_SET_NULL)
+		pset_lock(slave_pset);
 #endif
 	s = splsched();
 	processor_lock(processor);
@@ -96,7 +103,8 @@ void cpu_up(int cpu)
 	ms->running = TRUE;
 	machine_info.avail_cpus++;
 #if	MACH_HOST
-	if (cpu != 0)
+	if (slave_pset != PROCESSOR_SET_NULL && cpu != 0
+	    && cpu >= default_pset_cpus)
 		pset_add_processor(slave_pset, processor);
 	else
 #endif
@@ -105,7 +113,8 @@ void cpu_up(int cpu)
 	processor_unlock(processor);
 	splx(s);
 #if	MACH_HOST
-	pset_unlock(slave_pset);
+	if (slave_pset != PROCESSOR_SET_NULL)
+		pset_unlock(slave_pset);
 #endif
 	pset_unlock(&default_pset);
 }

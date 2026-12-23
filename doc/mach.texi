@@ -1049,6 +1049,20 @@ code of the kernel.  This code initializes the kernel and detects the
 available hardware devices.  Afterwards, the first system task is
 started.  @xref{Top, , Overview, multiboot, Multiboot Specification}.
 
+@cindex default_pset_cpus
+By default only the boot processor of a multiprocessor kernel is in the
+default processor set; the others are in a second set, which a privileged
+program can hand to a task with @code{task_assign}, as the Hurd's
+@command{smp} does.  As tasks start in the default set, the threads of
+an ordinary task then share one processor.
+
+The kernel command line option @option{default_pset_cpus=@var{n}} puts
+processors 0 to @var{n}@minus{}1 in the default set and the others in the
+second set.  A value which is 0 or not a number is ignored.  With @var{n}
+at least the number of processors they are all in the default set and no
+second set is made, so programs which need one, such as @command{smp},
+fail.
+
 
 @node Modules
 @section Modules

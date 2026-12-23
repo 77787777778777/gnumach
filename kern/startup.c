@@ -64,6 +64,7 @@
 #include <mach/version.h>
 #include <device/device_init.h>
 #include <device/intr.h>
+#include <util/atoi.h>
 
 #if MACH_KDB
 #include <device/cons.h>
@@ -81,6 +82,31 @@ boolean_t reboot_on_panic = TRUE;
 
 /* XX */
 extern char *kernel_cmdline;
+
+#if	MACH_HOST
+/*
+ *	Read the default_pset_cpus=N kernel option, which puts processors
+ *	0 to N-1 in the default processor set.  The processors must have
+ *	been counted.
+ */
+static void read_default_pset_cpus(void)
+{
+	static const char option[] = " default_pset_cpus=";
+	const char	*value;
+
+	/* The option may be the first word, without a space before it. */
+	if (strncmp(kernel_cmdline, option + 1, sizeof(option) - 2) == 0)
+		value = kernel_cmdline + sizeof(option) - 2;
+	else if ((value = strstr(kernel_cmdline, option)) != NULL)
+		value += sizeof(option) - 1;
+	else
+		return;
+
+	mach_atoi((const u_char *) value, &default_pset_cpus);
+	if (default_pset_cpus > smp_get_numcpus())
+		default_pset_cpus = smp_get_numcpus();
+}
+#endif	/* MACH_HOST */
 
 /*
  *	Running in virtual memory, on the interrupt stack.
@@ -133,6 +159,9 @@ void setup_main(void)
 #endif	/* XPR_DEBUG */
 
 	machine_init();
+#if	MACH_HOST
+	read_default_pset_cpus();
+#endif	/* MACH_HOST */
 
 	mapable_time_init();
 
