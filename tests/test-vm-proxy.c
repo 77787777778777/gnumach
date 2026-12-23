@@ -135,6 +135,56 @@ mapping_offset (void)
   return 0;
 }
 
+/* One object below two regions with different protections.  */
+static const char *
+region_end (void)
+{
+  vm_address_t base = allocate (4, 200), addr;
+  mach_port_t proxy;
+
+  CALL (vm_protect (mach_task_self (), base + 2 * vm_page_size,
+                    2 * vm_page_size, FALSE, VM_PROT_READ));
+  CALL (create_proxy (base + vm_page_size, VM_PROT_READ, 1, &proxy));
+  CALL (map_proxy (proxy, 0, 1, VM_PROT_READ, &addr));
+  EXPECT (*word (addr, 0) == 201, "it shows another page");
+  EXPECT (create_proxy (base + vm_page_size, VM_PROT_READ, 2, &proxy)
+          == KERN_INVALID_ARGUMENT, "it goes on in the next region");
+  return 0;
+}
+
+static const char *
+address_before (void)
+{
+  vm_address_t base = allocate (5, 300), addr;
+  mach_port_t proxy;
+
+  CALL (vm_deallocate (mach_task_self (), base + vm_page_size,
+                       vm_page_size));
+  CALL (create_proxy (base + vm_page_size, VM_PROT_READ, 3, &proxy));
+  CALL (map_proxy (proxy, 0, 3, VM_PROT_READ, &addr));
+  EXPECT (*word (addr, 0) == 302 && *word (addr, 2) == 304,
+          "it does not start at the region");
+  EXPECT (create_proxy (base + vm_page_size, VM_PROT_READ, 4, &proxy)
+          == KERN_INVALID_ARGUMENT, "it is longer than the region");
+  return 0;
+}
+
+static const char *
+untouched_region (void)
+{
+  vm_address_t base = allocate (2, 0), addr;
+  mach_port_t proxy;
+
+  /* A kernel which follows a null pointer must not find memory of ours.  */
+  CALL (vm_deallocate (mach_task_self (), 0, vm_page_size));
+  CALL (create_proxy (base, RW, 2, &proxy));
+  CALL (map_proxy (proxy, 0, 2, RW, &addr));
+  *word (addr, 1) = 1;
+  EXPECT (*word (base, 0) == 0 && *word (base, 1) == 1,
+          "it shows something else");
+  return 0;
+}
+
 static const struct
 {
   const char *name;
@@ -143,6 +193,10 @@ static const struct
 {
   { "device mapping", device_mapping },
   { "offset of the mapping", mapping_offset },
+  { "end of the region", region_end },
+  { "address before the region", address_before },
+  /* The last one, because a kernel which gets it wrong crashes.  */
+  { "untouched region", untouched_region },
 };
 
 int
