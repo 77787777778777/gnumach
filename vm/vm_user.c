@@ -383,7 +383,7 @@ kern_return_t vm_map(
              }
 
 	    /* Reduce the allowed range */
-	    if ((start + offset + size) > (start + len))
+	    if (offset > len || size > len - offset)
 	      return KERN_INVALID_ARGUMENT;
 
 	    offset += start;

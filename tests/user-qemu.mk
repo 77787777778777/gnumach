@@ -256,6 +256,7 @@ USER_TESTS := \
 	tests/test-vm-proxy-dead \
 	tests/test-syscalls \
 	tests/test-machmsg \
+	tests/test-vm-proxy \
 	tests/test-msg-rcv-buffer \
 	tests/test-oolports \
 	tests/test-task \

@@ -1,0 +1,172 @@
+/*
+ *  Copyright (C) 2026 Free Software Foundation
+ *
+ * This program is free software ; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation ; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY ; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with the program ; if not, write to the Free Software
+ * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+ */
+
+/* A proxy gives access to a part of a memory object, and must not give
+   access to anything else.  Each case says what it found; the test fails if
+   one of them went wrong.  */
+
+#include <syscalls.h>
+#include <testlib.h>
+
+#include <mach/machine/vm_param.h>
+#include <mach/mach_types.h>
+#include <mach/std_types.h>
+#include <mach/time_value.h>
+
+#include <device.user.h>
+#include <gnumach.user.h>
+#include <mach.user.h>
+#include <mach4.user.h>
+#include <mach_port.user.h>
+
+#define RW (VM_PROT_READ | VM_PROT_WRITE)
+
+/* In a case: give up on it when a call fails or a condition is not met.  */
+#define CALL(call) do {                                         \
+    kern_return_t kr_ = (call);                                 \
+    if (kr_ != KERN_SUCCESS)                                    \
+      {                                                         \
+        printf ("%s: %s\n", #call, e2s (kr_));                  \
+        return "a call failed";                                 \
+      }                                                         \
+  } while (0)
+
+#define EXPECT(cond, what) do {                                 \
+    if (!(cond))                                                \
+      return what;                                              \
+  } while (0)
+
+static volatile int *
+word (vm_address_t addr, unsigned int page)
+{
+  return (volatile int *) (addr + page * vm_page_size);
+}
+
+/* A region with an object of its own and a hole on either side, whose page I
+   starts with the number SEED + I.  With SEED 0 its pages are left alone.  */
+static vm_address_t
+allocate (unsigned int pages, int seed)
+{
+  vm_size_t size = pages * vm_page_size;
+  vm_address_t addr = 0;
+  unsigned int i;
+
+  ASSERT_RET (vm_allocate (mach_task_self (), &addr, size + 2 * vm_page_size,
+                           TRUE), "vm_allocate");
+  ASSERT_RET (vm_deallocate (mach_task_self (), addr,
+                             size + 2 * vm_page_size), "vm_deallocate");
+  addr += vm_page_size;
+  ASSERT_RET (vm_allocate (mach_task_self (), &addr, size, FALSE),
+              "vm_allocate at an address");
+  for (i = 0; seed != 0 && i < pages; i++)
+    *word (addr, i) = seed + i;
+  return addr;
+}
+
+static kern_return_t
+create_proxy (vm_address_t addr, vm_prot_t prot, unsigned int pages,
+              mach_port_t *proxy)
+{
+  return vm_region_create_proxy (mach_task_self (), addr, prot,
+                                 pages * vm_page_size, proxy);
+}
+
+static kern_return_t
+map_proxy (mach_port_t proxy, vm_offset_t offset, unsigned int pages,
+           vm_prot_t prot, vm_address_t *addr)
+{
+  *addr = 0;
+  return vm_map (mach_task_self (), addr, pages * vm_page_size, 0, TRUE,
+                 proxy, offset, FALSE, prot, prot, VM_INHERIT_NONE);
+}
+
+/* What a server does which passes on a part of a device's memory.  */
+static const char *
+device_mapping (void)
+{
+  mach_port_t device, object, proxy;
+  vm_address_t direct = 0, through;
+  integer_t before, seen;
+
+  CALL (device_open (device_priv (), 0, "time", &device));
+  CALL (device_map (device, VM_PROT_READ, 0, vm_page_size, &object, 0));
+  CALL (vm_map (mach_task_self (), &direct, vm_page_size, 0, TRUE, object, 0,
+                FALSE, VM_PROT_READ, VM_PROT_READ, VM_INHERIT_NONE));
+  CALL (create_proxy (direct, VM_PROT_READ, 1, &proxy));
+  CALL (map_proxy (proxy, 0, 1, VM_PROT_READ, &through));
+
+  before = ((volatile struct mapped_time_value *) direct)->seconds;
+  seen = ((volatile struct mapped_time_value *) through)->seconds;
+  EXPECT (seen == before || seen == before + 1, "it shows something else");
+  return 0;
+}
+
+static const char *
+mapping_offset (void)
+{
+  vm_address_t base = allocate (4, 100), addr;
+  mach_port_t proxy;
+
+  CALL (create_proxy (base + 2 * vm_page_size, VM_PROT_READ, 1, &proxy));
+  CALL (map_proxy (proxy, 0, 1, VM_PROT_READ, &addr));
+  EXPECT (*word (addr, 0) == 102, "it shows another page");
+  EXPECT (map_proxy (proxy, vm_page_size, 1, VM_PROT_READ, &addr)
+          == KERN_INVALID_ARGUMENT, "mapped what follows the proxy");
+  EXPECT (map_proxy (proxy, 0, 2, VM_PROT_READ, &addr)
+          == KERN_INVALID_ARGUMENT, "mapped more than the proxy");
+  EXPECT (map_proxy (proxy, - (vm_offset_t) (2 * vm_page_size), 1,
+                     VM_PROT_READ, &addr)
+          == KERN_INVALID_ARGUMENT, "mapped what precedes the proxy");
+  return 0;
+}
+
+static const struct
+{
+  const char *name;
+  const char *(*run) (void);
+} cases[] =
+{
+  { "device mapping", device_mapping },
+  { "offset of the mapping", mapping_offset },
+};
+
+int
+main (int argc, char *argv[], int envc, char *envp[])
+{
+  const char *wrong;
+  mach_port_t manager;
+  unsigned int i, failures = 0;
+
+  /* Anonymous memory needs a default memory manager before it can have a
+     proxy.  Its messages can wait, the test never needs an answer.  */
+  ASSERT_RET (mach_port_allocate (mach_task_self (), MACH_PORT_RIGHT_RECEIVE,
+                                  &manager), "mach_port_allocate");
+  ASSERT_RET (vm_set_default_memory_manager (host_priv (), &manager),
+              "vm_set_default_memory_manager");
+
+  for (i = 0; i < sizeof cases / sizeof cases[0]; i++)
+    {
+      printf ("proxy, %s: ", cases[i].name);
+      wrong = cases[i].run ();
+      printf ("%s\n", wrong ? wrong : "right");
+      if (wrong)
+        failures++;
+    }
+  ASSERT (failures == 0, "a proxy gave access to something else");
+  return 0;
+}
