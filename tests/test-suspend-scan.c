@@ -29,6 +29,10 @@
  * place where the scan is.  It finds out with the usage of a waiting thread:
  * that changes when the thread runs or when the scan finds it, and this one is
  * the first in the queue.
+ *
+ * With more than two processors several threads suspend others at the same time.
+ * When one of them blocks and no kernel stack is free, the next thread in the queue
+ * leaves it to wait for a stack, and another one may suspend it just then.
  */
 
 #include <syscalls.h>
