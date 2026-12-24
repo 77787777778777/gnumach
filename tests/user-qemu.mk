@@ -284,6 +284,7 @@ USER_TESTS := \
 	tests/test-timeout-long \
 	tests/test-gsync-contention \
 	tests/test-mach_port \
+	tests/test-urefs \
 	tests/test-vm \
 	tests/test-vm-map-race \
 	tests/test-vm-pager-create \
