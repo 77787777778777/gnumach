@@ -271,7 +271,8 @@ USER_TESTS := \
 	tests/test-thread-abort-race \
 	tests/test-processor-sets \
 	tests/test-default-pset-cpus \
-	tests/test-default-pset-cpus-all
+	tests/test-default-pset-cpus-all \
+	tests/test-timeout
 
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 

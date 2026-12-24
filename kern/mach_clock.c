@@ -359,6 +359,53 @@ void clock_interrupt(
 	}
 }
 
+/* For read_mapped_uptime, before its definition further down.  */
+static void time_value64_add_hpc(time_value64_t *value, uint64_t last_hpc);
+
+/*
+ *	The time since boot, in nanoseconds, as of the last clock
+ *	interrupt.  No program reads less afterwards: this is the mapped
+ *	uptime, and host_get_uptime64 only adds to it.
+ */
+static uint64_t tick_uptime_ns(void)
+{
+	int64_t seconds, nanoseconds;
+
+	do {
+		seconds = mtime->uptime_value.seconds;
+		__sync_synchronize();
+		nanoseconds = mtime->uptime_value.nanoseconds;
+		__sync_synchronize();
+	} while (seconds != mtime->check_upseconds64);
+
+	return seconds * 1000000000ULL + nanoseconds;
+}
+
+/*
+ *	The time since boot at which a wait of MSEC milliseconds begun now
+ *	is over.  0 if there is nothing to wait for, or no clock finer than
+ *	the tick, so that only ticks can be counted.
+ */
+uint64_t timeout_deadline(uint32_t msec)
+{
+	time_value64_t now;
+
+	if (msec == 0 || hpclock_read_ns == NULL || mtime == NULL)
+		return 0;
+
+	read_mapped_uptime(&now);
+	return now.seconds * 1000000000ULL + now.nanoseconds
+		+ msec * 1000000ULL;
+}
+
+/*
+ *	Whether DEADLINE, from timeout_deadline, has passed.
+ */
+boolean_t timeout_due(uint64_t deadline)
+{
+	return tick_uptime_ns() >= deadline;
+}
+
 /*
  *	There is a nasty race between softclock and reset_timeout.
  *	For example, scheduling code looks at timer_set and calls
@@ -406,8 +453,19 @@ void softclock(void)
 		/* Iterate over all elements within spoke checking that we did not wrap back to a spoke */
 		while (! ((t >= (timeout_t)&timeoutwheel[0])
 		       && (t < (timeout_t)&timeoutwheel[TIMEOUT_WHEEL_SIZE])) ) {
-			if (t->t_time != curticks) {
-				t = (timeout_t)queue_next(&t->chain);
+			if (t->t_time != curticks
+			    || (t->t_deadline && !timeout_due(t->t_deadline))) {
+				timeout_t next = (timeout_t)queue_next(&t->chain);
+
+				if (t->t_time == curticks) {
+					/* Its ticks have passed but its time
+					   has not: one tick more.  */
+					queue_remove(spoke, t, timeout_t, chain);
+					t->t_time = elapsed_ticks + 1;
+					queue_enter(TIMEOUT_WHEEL_QUEUE(t->t_time),
+						    t, timeout_t, chain);
+				}
+				t = next;
 
 				if (++steps >= MAX_SOFTCLOCK_STEPS) {
 					nextsoftcheck = t;
@@ -486,16 +544,10 @@ int timeout_next_tick(void)
 	return -1;
 }
 
-/*
- *	Set timeout.
- *
- *	Parameters:
- *		t 	 preallocated timeout. Function and param are already set.
- *		interval time-out interval, in ticks.
- */
-void set_timeout(
-	timeout_t	t,	/* already loaded */
-	unsigned int	interval)
+static void arm_timeout(
+	timeout_t	t,
+	unsigned int	interval,
+	uint64_t	deadline)
 {
 	spl_t s;
 
@@ -514,11 +566,48 @@ void set_timeout(
 
 	/* Start counting after next tick, to avoid partial ticks.  */
 	t->t_time = elapsed_ticks + interval + 1;
+	t->t_deadline = deadline;
 
 	/* Insert new timeout at the end of the corresponding wheel entry.  */
 	queue_enter(TIMEOUT_WHEEL_QUEUE(t->t_time), t, timeout_t, chain);
 
 	simple_unlock_irq(s, &twheel_lock);
+}
+
+/*
+ *	Set timeout.
+ *
+ *	Parameters:
+ *		t 	 preallocated timeout. Function and param are already set.
+ *		interval time-out interval, in ticks.
+ */
+void set_timeout(
+	timeout_t	t,	/* already loaded */
+	unsigned int	interval)
+{
+	arm_timeout(t, interval, 0);
+}
+
+/*
+ *	Set timeout, MSEC milliseconds from now.
+ *
+ *	Counting ticks alone has to allow for the current tick, which has
+ *	partly passed, with one tick more, and a wait which begins just
+ *	after a tick then lasts that much longer.  With a finer clock the
+ *	timeout is put at the first tick at which the time can be over, and
+ *	the clock says then whether it is.
+ */
+void set_timeout_msec(
+	timeout_t	t,
+	uint32_t	msec)
+{
+	uint64_t	deadline = timeout_deadline(msec);
+	unsigned int	ticks = ((uint64_t) msec * hz + 999) / 1000;
+
+	if (deadline == 0)
+		set_timeout(t, ticks);
+	else
+		arm_timeout(t, ticks - 1, deadline);
 }
 
 boolean_t reset_timeout(timeout_t t)

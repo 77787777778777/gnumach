@@ -240,6 +240,9 @@ kern_return_t gsync_wait (task_t task, vm_offset_t addr,
   const natural_t recheck_max_ticks =
     convert_ipc_timeout_to_ticks (1000);
   boolean_t timed = (flags & GSYNC_TIMED) != 0;
+  /* Where there is a clock finer than the tick, it says when the time
+     is over, and the ticks only when to look at it.  */
+  uint64_t due = timed ? timeout_deadline (msec) : 0;
   unsigned long deadline = timed
     ? elapsed_ticks + convert_ipc_timeout_to_ticks (msec) : 0;
   natural_t next_recheck_ticks = recheck_ticks;
@@ -351,6 +354,9 @@ again:
     {
       /* Signed: a passed deadline reads exhausted, not huge. */
       long remaining = (long) (deadline - elapsed_ticks);
+
+      if (remaining <= 0 && due != 0 && !timeout_due (due))
+        remaining = 1;
 
       if (remaining <= 0)
         {
