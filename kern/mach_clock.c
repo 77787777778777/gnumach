@@ -122,6 +122,25 @@ uint64_t	(*hpclock_read_ns)(void);
 uint64_t	last_hpc_read = 0;
 
 /*
+ * The master CPU moves the time and last_hpc_read together, and makes
+ * this odd meanwhile.  A reader which took the new time and the old
+ * reading would be a whole tick ahead, and the next one behind it.
+ */
+static volatile unsigned int	hpc_seq = 0;
+
+#define hpc_update_begin()						\
+MACRO_BEGIN								\
+	hpc_seq++;							\
+	__sync_synchronize();						\
+MACRO_END
+
+#define hpc_update_end()						\
+MACRO_BEGIN								\
+	__sync_synchronize();						\
+	hpc_seq++;							\
+MACRO_END
+
+/*
  * Tickless idle bookkeeping.  tickless_active is raised while the
  * periodic tick is stopped on the master CPU, which relaxes the
  * one tick clamp in time_value64_add_hpc so reads can see the
@@ -176,28 +195,34 @@ MACRO_END
 #define read_mapped_time(time)						\
 MACRO_BEGIN								\
 	uint64_t _last_hpc;						\
+	unsigned int _seq;						\
 	do {								\
+		_seq = hpc_seq;						\
+		__sync_synchronize();					\
 		_last_hpc = last_hpc_read;				\
 		(time)->seconds = mtime->time_value.seconds;		\
 		__sync_synchronize();					\
 		(time)->nanoseconds = mtime->time_value.nanoseconds;	\
 		__sync_synchronize();					\
 	} while (((time)->seconds != mtime->check_seconds64)		\
-	      || (_last_hpc != last_hpc_read));				\
+	      || (_seq & 1) || (_seq != hpc_seq));				\
 	time_value64_add_hpc(time, _last_hpc);				\
 MACRO_END
 
 #define read_mapped_uptime(uptime)					\
 MACRO_BEGIN								\
 	uint64_t _last_hpc;						\
+	unsigned int _seq;						\
 	do {								\
+		_seq = hpc_seq;						\
+		__sync_synchronize();					\
 		_last_hpc = last_hpc_read;				\
 		(uptime)->seconds = mtime->uptime_value.seconds;	\
 		__sync_synchronize();					\
 		(uptime)->nanoseconds = mtime->uptime_value.nanoseconds;\
 		__sync_synchronize();					\
 	} while (((uptime)->seconds != mtime->check_upseconds64)	\
-	      || (_last_hpc != last_hpc_read));				\
+	      || (_seq & 1) || (_seq != hpc_seq));				\
 	time_value64_add_hpc(uptime, _last_hpc);			\
 MACRO_END
 
@@ -305,6 +330,7 @@ void clock_interrupt(
 	    /*
 	     *	Increment the time-of-day clock.
 	     */
+	    hpc_update_begin();
 	    if (timedelta == 0) {
 		time_value64_add_nanos(&time, usec * 1000);
 		time_value64_add_nanos(&uptime, usec * 1000);
@@ -335,6 +361,13 @@ void clock_interrupt(
 	    update_mapped_uptime(&uptime);
 
 	    /*
+	     *	Only update high precision read on cpu0 once per clock interrupt
+	     */
+	    if (hpclock_read_ns != NULL)
+		last_hpc_read = hpclock_read_ns();
+	    hpc_update_end();
+
+	    /*
 	     *	Schedule soft-interrupt for timeout if needed
 	     */
 	    if (needsoft) {
@@ -350,12 +383,6 @@ void clock_interrupt(
 		 * we catch up softticks so it does not fall behind */
 		++softticks;
 	    }
-
-	    /*
-	     *	Only update high precision read on cpu0 once per clock interrupt
-	     */
-	    if (hpclock_read_ns != NULL)
-		last_hpc_read = hpclock_read_ns();
 	}
 }
 
@@ -648,6 +675,7 @@ void clock_catchup(void)
 	{
 		uint64_t	carry_ns = ns % TIME_NANOS_MAX;
 
+		hpc_update_begin();
 		time.seconds += ns / TIME_NANOS_MAX;
 		uptime.seconds += ns / TIME_NANOS_MAX;
 		time_value64_add_nanos(&time, carry_ns);
@@ -655,6 +683,8 @@ void clock_catchup(void)
 	}
 	update_mapped_time(&time);
 	update_mapped_uptime(&uptime);
+	last_hpc_read = now;
+	hpc_update_end();
 
 	ns_per_tick = (uint64_t)tick * 1000;
 	add_ticks = ns / ns_per_tick;
@@ -696,8 +726,6 @@ void clock_catchup(void)
 
 	(void) splsoftclock();
 	softclock();		/* bounded by MAX_SOFTCLOCK_STEPS */
-
-	last_hpc_read = now;
 
 	splx(s);
 }

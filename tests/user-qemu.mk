@@ -272,7 +272,8 @@ USER_TESTS := \
 	tests/test-processor-sets \
 	tests/test-default-pset-cpus \
 	tests/test-default-pset-cpus-all \
-	tests/test-clock-jump
+	tests/test-clock-jump \
+	tests/test-clock-order
 
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 
@@ -282,6 +283,9 @@ tests/test-default-pset-cpus: QEMU_SMP = 4
 tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# Readers of the clocks beside the processor which keeps them.
+tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 #
 # helpers for interactive test run and debug
