@@ -261,6 +261,7 @@ USER_TESTS := \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
 	tests/test-pte-dirty \
+	tests/test-pmap-collect \
 	tests/test-thread-self-state-fp \
 	tests/test-thread-wait-race \
 	tests/test-thread-abort-race \
