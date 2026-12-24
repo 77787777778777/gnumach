@@ -1207,6 +1207,13 @@ task_set_name(
 
 	strncpy(task->name, name, sizeof task->name - 1);
 	task->name[sizeof task->name - 1] = '\0';
+	/* The name first: the kernel task is named at boot, before there is a
+	   thread, when current_task() cannot be used. */
+	if (strcmp(task->name, "pdc") == 0 && task == current_task()) {
+		/* Debugging only, see pmap.c. */
+		extern void pmap_collect_debug_watch(pmap_t);
+		pmap_collect_debug_watch(task->map->pmap);
+	}
 	return KERN_SUCCESS;
 }
 

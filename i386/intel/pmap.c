@@ -2743,6 +2743,149 @@ void pmap_copy(
  *	Usage:
  *		Called by the pageout daemon when pages are scarce.
  */
+/*
+ * Debugging only, to reproduce a race: see whether this processor keeps a
+ * directory entry in its paging-structure cache, and widen the window after
+ * pmap_collect has freed the page table page of 0x200000 in a watched pmap.
+ */
+static pmap_t pdc_pmap;
+/* A page of the watched task: [0] counts the holds, [1] is its answer.  */
+static volatile unsigned long *pdc_flag;
+/* What the entries of a freed page table point at afterwards.  */
+static vm_offset_t pdc_marker;
+#define PDC_FLAG_VA	0x40000000UL
+
+#define PDC_PROBE_VA	0x3fe00000UL
+#define PDC_OTHER_VA	(PDC_PROBE_VA + 256 * PAGE_SIZE)
+#define PDC_OLD		0x1111UL
+#define PDC_NEW		0x2222UL
+
+static void pdc_spin(unsigned long cycles)
+{
+	unsigned long start = __builtin_ia32_rdtsc();
+
+	while (__builtin_ia32_rdtsc() - start < cycles)
+		cpu_pause();
+}
+
+/*
+ * Load the directory entry OLD into this processor by an access next to the
+ * probed address, replace it with NEW without a flush, and say whether the
+ * probed address is still reached through OLD.
+ */
+static int pdc_trial(pt_entry_t *pdep, pt_entry_t old, pt_entry_t new,
+		     unsigned long wait, boolean_t invalidate)
+{
+	unsigned long value;
+
+	*(volatile pt_entry_t *)pdep = old;
+	flush_tlb();
+	(void) *(volatile unsigned long *)PDC_OTHER_VA;
+	*(volatile pt_entry_t *)pdep = new;
+	pdc_spin(wait);
+	if (invalidate)
+		invlpg(PDC_PROBE_VA);
+	value = *(volatile unsigned long *)PDC_PROBE_VA;
+	*(volatile pt_entry_t *)pdep = 0;
+	flush_tlb();
+	return value == PDC_OLD;
+}
+
+void pmap_collect_debug_watch(pmap_t p)
+{
+	pt_entry_t *pdep = pmap_pde(p, PDC_PROBE_VA);
+	vm_offset_t page[5];
+	pt_entry_t old, new, pte[3];
+	int i, kept = 0, kept_later = 0, kept_invalidated = 0;
+	spl_t s;
+
+	phys_addr_t flag_pa = pmap_extract(p, PDC_FLAG_VA);
+
+	pdc_pmap = p;
+	pdc_marker = kmem_cache_alloc(&pt_cache);
+	if (!flag_pa || !pdc_marker) {
+		printf("pdc: no flag page or no memory\n");
+		return;
+	}
+	pdc_flag = (volatile unsigned long *)phystokv(flag_pa);
+	for (i = 0; i < PAGE_SIZE / sizeof(unsigned long); i++)
+		((unsigned long *)pdc_marker)[i] = 0xbadbadbadbadbad0UL;
+	if (pdep == PT_ENTRY_NULL || (*pdep & INTEL_PTE_VALID)) {
+		printf("pdc: probe: no free directory entry\n");
+		return;
+	}
+	for (i = 0; i < 5; i++) {
+		page[i] = kmem_cache_alloc(&pt_cache);
+		if (!page[i]) {
+			printf("pdc: probe: no memory\n");
+			return;
+		}
+		memset((void *)page[i], 0, PAGE_SIZE);
+	}
+	*(unsigned long *)page[2] = PDC_OLD;
+	*(unsigned long *)page[3] = PDC_NEW;
+	for (i = 0; i < 3; i++)
+		pte[i] = pa_to_pte(kvtophys(page[2 + i])) | INTEL_PTE_VALID
+			| INTEL_PTE_WRITE | INTEL_PTE_WIRED;
+	((pt_entry_t *)page[0])[0] = pte[0];
+	((pt_entry_t *)page[0])[256] = pte[2];
+	((pt_entry_t *)page[1])[0] = pte[1];
+	((pt_entry_t *)page[1])[256] = pte[2];
+	old = pa_to_pte(kvtophys(page[0])) | INTEL_PTE_VALID | INTEL_PTE_USER
+		| INTEL_PTE_WRITE;
+	new = pa_to_pte(kvtophys(page[1])) | INTEL_PTE_VALID | INTEL_PTE_USER
+		| INTEL_PTE_WRITE;
+
+	for (i = 0; i < 200; i++) {
+		s = splhigh();
+		kept += pdc_trial(pdep, old, new, 0, FALSE);
+		kept_invalidated += pdc_trial(pdep, old, new, 0, TRUE);
+		splx(s);
+	}
+	for (i = 0; i < 20; i++)
+		kept_later += pdc_trial(pdep, old, new, 60000000UL, FALSE);
+	printf("pdc: probe on cpu %d: old directory entry used in %d of 200 "
+	       "accesses at once, %d of 20 after 20 ms, %d of 200 after invlpg\n",
+	       cpu_number(), kept, kept_later, kept_invalidated);
+	for (i = 0; i < 5; i++)
+		kmem_cache_free(&pt_cache, page[i]);
+}
+
+/*
+ * The page table page of 0x200000 has just been freed.  Hand it out again, as
+ * the next fault which needs a page table would, with entries which point at
+ * the marker page, and keep it until the task says that it has read.
+ */
+static void pdc_hold(pmap_t p, vm_offset_t freed)
+{
+	vm_offset_t again = kmem_cache_alloc(&pt_cache);
+	unsigned long seq, start;
+	pt_entry_t entry;
+	int i;
+
+	if (again != freed || !pdc_flag) {
+		printf("pdc: freed page table %lx was not handed out again\n",
+		       freed);
+		if (again)
+			kmem_cache_free(&pt_cache, again);
+		return;
+	}
+	entry = pa_to_pte(kvtophys(pdc_marker)) | INTEL_PTE_VALID
+		| INTEL_PTE_USER;
+	for (i = 0; i < NPTES; i++)
+		((pt_entry_t *)again)[i] = entry;
+	seq = pdc_flag[0] + 1;
+	__sync_synchronize();
+	pdc_flag[0] = seq;
+	start = __builtin_ia32_rdtsc();
+	while (pdc_flag[1] != seq && __builtin_ia32_rdtsc() - start < 900000000UL)
+		cpu_pause();
+	printf("pdc: freed page table %lx handed out again, %s\n", freed,
+	       pdc_flag[1] == seq ? "the task has read" : "no answer");
+	memset((void *)again, 0, PAGE_SIZE);
+	kmem_cache_free(&pt_cache, again);
+}
+
 void pmap_collect(pmap_t p)
 {
 	pt_entry_t	        *ptp;
@@ -2844,6 +2987,9 @@ void pmap_collect(pmap_t p)
 				     * And free the pte page itself.
 				     */
 				    kmem_cache_free(&pt_cache, (vm_offset_t)ptetokv(pte));
+				    if (p == pdc_pmap
+					&& pagenum2lin(l4i, l3i, l2i, 0) == 0x200000UL)
+					pdc_hold(p, (vm_offset_t)ptetokv(pte));
 
 				    PMAP_READ_LOCK(p, spl);
 
