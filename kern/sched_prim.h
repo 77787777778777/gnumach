@@ -39,6 +39,8 @@
 #include <mach/message.h>	/* for mach_msg_timeout_t */
 #include <kern/lock.h>
 #include <kern/kern_types.h>	/* for thread_t */
+#include <kern/macros.h>	/* for MIN */
+#include <stdint.h>
 
 /*
  *	Possible results of assert_wait - returned in
@@ -172,10 +174,12 @@ extern void	stack_free(
  *	This conversion rounds UP so that small timeouts
  *	at least wait for one tick instead of not waiting at all.
  *	It is computed in 64 bits so that long timeouts don't overflow.
+ *	A wait of more ticks than an int can count is cut to that.
  */
 
-#define convert_ipc_timeout_to_ticks(millis)	\
-		((natural_t) (((uint64_t) (millis) * hz + 999) / 1000))
+#define convert_ipc_timeout_to_ticks(millis)				\
+	((natural_t) MIN (((uint64_t) (millis) * hz + 999) / 1000,	\
+			  (uint64_t) __INT_MAX__))
 
 void set_pri(thread_t th, int pri, boolean_t resched);
 void do_thread_scan(void);
