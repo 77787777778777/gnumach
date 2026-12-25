@@ -244,7 +244,7 @@ kern_return_t gsync_wait (task_t task, vm_offset_t addr,
      is over, and the ticks only when to look at it.  */
   uint64_t due = timed ? timeout_deadline (msec) : 0;
   unsigned long deadline = timed
-    ? elapsed_ticks + convert_ipc_timeout_to_ticks (msec) : 0;
+    ? timeout_ticks_now () + convert_ipc_timeout_to_ticks (msec) : 0;
   natural_t next_recheck_ticks = recheck_ticks;
 
   if (task == 0)
@@ -352,8 +352,11 @@ again:
 
   if (timed)
     {
-      /* Signed: a passed deadline reads exhausted, not huge. */
-      long remaining = (long) (deadline - elapsed_ticks);
+      /* Signed: a passed deadline reads exhausted, not huge.  The ticks
+         which have passed while the tick is stopped count, too:
+         set_timeout adds them, so a slice reckoned without them would last
+         that much longer. */
+      long remaining = (long) (deadline - timeout_ticks_now ());
 
       if (remaining <= 0 && due != 0 && !timeout_due (due))
         remaining = 1;

@@ -41,6 +41,7 @@
 #include <mach/time_value.h>
 #include <mach/vm_param.h>
 #include <mach/vm_prot.h>
+#include <kern/ast.h>
 #include <kern/counters.h>
 #include "cpu_number.h"
 #include <kern/debug.h>
@@ -134,6 +135,18 @@ uint64_t	last_hpc_read = 0;
  */
 int		tickless_active = 0;
 static uint64_t	catchup_ns = 0;
+
+#if	MACH_TICKLESS
+/* While the tick is stopped, elapsed_ticks stands still.  It is up to
+   this reading of the high precision clock.  Under twheel_lock.  */
+static uint64_t	ticks_read;
+#if	NCPUS > 1
+/* The tick at which the master processor, asleep with its tick stopped,
+   looks at the wheel again for what it has seen there.  Under
+   twheel_lock.  */
+static unsigned long	idle_wake_tick;
+#endif	/* NCPUS > 1 */
+#endif	/* MACH_TICKLESS */
 
 /*
  *	This update protocol, with a check value, allows
@@ -501,6 +514,53 @@ void softclock(void)
 	simple_unlock_irq(s, &twheel_lock);
 }
 
+#if	MACH_TICKLESS
+/*
+ *	The tick stops: from now on elapsed_ticks is only brought up to
+ *	date when the master processor wakes.  Master processor only.
+ */
+void timeout_tick_stops(void)
+{
+	spl_t	s;
+
+	s = simple_lock_irq(&twheel_lock);
+	ticks_read = last_hpc_read;
+	tickless_active = 1;
+	simple_unlock_irq(s, &twheel_lock);
+}
+#endif	/* MACH_TICKLESS */
+
+/*
+ *	The ticks which have passed while the tick is stopped and are not
+ *	counted in elapsed_ticks yet, rounded up so that no wait which is
+ *	reckoned from here ends early.  Call with twheel_lock held.
+ */
+static unsigned long ticks_uncounted_locked(void)
+{
+#if	MACH_TICKLESS
+	if (tickless_active) {
+		uint64_t	now = hpclock_read_ns();
+		uint64_t	ns_per_tick = (uint64_t)tick * 1000;
+
+		if (now > ticks_read)
+			return (now - ticks_read + ns_per_tick - 1)
+				/ ns_per_tick;
+	}
+#endif	/* MACH_TICKLESS */
+	return 0;
+}
+
+unsigned long timeout_ticks_now(void)
+{
+	unsigned long	ticks;
+	spl_t		s;
+
+	s = simple_lock_irq(&twheel_lock);
+	ticks = elapsed_ticks + ticks_uncounted_locked();
+	simple_unlock_irq(s, &twheel_lock);
+	return ticks;
+}
+
 /*
  *	Find the nearest armed timeout visible in the wheel, mirroring
  *	softclock's traversal: spokes are scanned for ticks
@@ -534,12 +594,18 @@ int timeout_next_tick(void)
 		while (! ((t >= (timeout_t)&timeoutwheel[0])
 		       && (t < (timeout_t)&timeoutwheel[TIMEOUT_WHEEL_SIZE])) ) {
 			if (t->t_time == curticks) {
+#if	MACH_TICKLESS && NCPUS > 1
+				idle_wake_tick = curticks;
+#endif
 				simple_unlock_irq(s, &twheel_lock);
 				return offset - 1;
 			}
 			t = (timeout_t)queue_next(&t->chain);
 		}
 	}
+#if	MACH_TICKLESS && NCPUS > 1
+	idle_wake_tick = softticks + TIMEOUT_WHEEL_SIZE;
+#endif
 	simple_unlock_irq(s, &twheel_lock);
 	return -1;
 }
@@ -550,6 +616,9 @@ static void arm_timeout(
 	uint64_t	deadline)
 {
 	spl_t s;
+#if	MACH_TICKLESS && NCPUS > 1
+	boolean_t wake = FALSE;
+#endif
 
 	/* A timeout is allowed to be already set and set again.
 	 * This results in a call to reset_timeout first to remove it
@@ -568,10 +637,29 @@ static void arm_timeout(
 	t->t_time = elapsed_ticks + interval + 1;
 	t->t_deadline = deadline;
 
+	/* Ticks which have passed and are not counted yet, while the tick
+	   is stopped.  */
+	t->t_time += ticks_uncounted_locked();
+
 	/* Insert new timeout at the end of the corresponding wheel entry.  */
 	queue_enter(TIMEOUT_WHEEL_QUEUE(t->t_time), t, timeout_t, chain);
 
+#if	MACH_TICKLESS && NCPUS > 1
+	/* The master processor sleeps past this one unless it is woken
+	   to look again.  */
+	if (tickless_active && cpu_number() != master_cpu
+	    && (long)(t->t_time - idle_wake_tick) < 0) {
+		idle_wake_tick = t->t_time;
+		wake = TRUE;
+	}
+#endif	/* MACH_TICKLESS && NCPUS > 1 */
+
 	simple_unlock_irq(s, &twheel_lock);
+
+#if	MACH_TICKLESS && NCPUS > 1
+	if (wake)
+		cause_ast_check(master_processor);
+#endif	/* MACH_TICKLESS && NCPUS > 1 */
 }
 
 /*
@@ -755,6 +843,9 @@ void clock_catchup(void)
 
 	s1 = simple_lock_irq(&twheel_lock);
 	elapsed_ticks += add_ticks;
+#if	MACH_TICKLESS
+	ticks_read = now;
+#endif
 	simple_unlock_irq(s1, &twheel_lock);
 
 
