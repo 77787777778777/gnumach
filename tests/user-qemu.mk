@@ -301,6 +301,12 @@ USER_TESTS := \
 	tests/test-clock-jump \
 	tests/test-clock-order
 
+# The keyboard and display driver.
+if !PLATFORM_xen
+USER_TESTS += \
+	tests/test-kd-open
+endif
+
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 
 # The same checks with two of four processors in the default set, and with
