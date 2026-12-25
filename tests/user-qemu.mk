@@ -264,6 +264,7 @@ USER_TESTS := \
 	tests/test-task \
 	tests/test-threads \
 	tests/test-idle-wakeup \
+	tests/test-intr-port-refs \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
 	tests/test-pte-dirty \
@@ -282,8 +283,9 @@ tests/test-default-pset-cpus: QEMU_SMP = 4
 tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 
-# Two threads use the same port at a time.
+# In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 #
 # helpers for interactive test run and debug
