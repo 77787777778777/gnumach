@@ -71,6 +71,7 @@ mach_port_t host_priv(void);
 mach_port_t device_priv(void);
 void wait_thread_terminated(thread_t th);
 void wait_thread_suspended(thread_t th);
+long unnamed_ports(void);
 
 extern vm_size_t vm_page_size;
 

@@ -253,6 +253,7 @@ USER_TESTS := \
 	tests/test-mach_port \
 	tests/test-vm \
 	tests/test-vm-pager-create \
+	tests/test-vm-pager-port-refs \
 	tests/test-vm-proxy-dead \
 	tests/test-syscalls \
 	tests/test-machmsg \
@@ -280,6 +281,9 @@ USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 tests/test-default-pset-cpus: QEMU_SMP = 4
 tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# Two threads use the same port at a time.
+tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 #
 # helpers for interactive test run and debug

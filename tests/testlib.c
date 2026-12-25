@@ -23,9 +23,11 @@
 #include <mach/message.h>
 #include <mach/mig_errors.h>
 #include <mach/vm_param.h>
+#include <mach_debug/slab_info.h>
 #include <sys/reboot.h>
 
 #include <mach.user.h>
+#include <mach_debug.user.h>
 #include <mach_port.user.h>
 #include <mach_host.user.h>
 
@@ -238,6 +240,39 @@ void wait_thread_suspended(thread_t th)
     else
       break;
   } while (1);
+}
+
+/*
+ * How many ports there are which this task has no name for.  A test cannot
+ * count all ports: each call of the kernel gets a reply port of its own here,
+ * and keeps it.
+ */
+long unnamed_ports(void)
+{
+  cache_info_t *info = NULL;
+  mach_port_name_t *names = NULL;
+  mach_port_type_t *types = NULL;
+  mach_msg_type_number_t count = 0, names_count = 0, types_count = 0, i;
+  long ports = -1;
+  int err;
+
+  err = host_slab_info(mach_host_self(), &info, &count);
+  ASSERT_RET(err, "host_slab_info");
+  err = mach_port_names(mach_task_self(), &names, &names_count,
+                        &types, &types_count);
+  ASSERT_RET(err, "mach_port_names");
+
+  for (i = 0; i < count; i++)
+    if (!strcmp(info[i].name, "ipc_port"))
+      ports = info[i].nr_objs;
+  ASSERT(ports >= 0, "the kernel does not say how many ports there are");
+
+  vm_deallocate(mach_task_self(), (vm_address_t) info, count * sizeof(*info));
+  vm_deallocate(mach_task_self(), (vm_address_t) names,
+                names_count * sizeof(*names));
+  vm_deallocate(mach_task_self(), (vm_address_t) types,
+                types_count * sizeof(*types));
+  return ports - names_count;
 }
 
 /*
