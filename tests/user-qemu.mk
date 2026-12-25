@@ -325,6 +325,7 @@ USER_TESTS := \
 	tests/test-vm-fork-wired \
 	tests/test-vm-wire-fails \
 	tests/test-clock-rate \
+	tests/test-intr-orphan \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
 	tests/test-thread-switch \
@@ -344,6 +345,9 @@ USER_TESTS := \
 	tests/test-clock-jump \
 	tests/test-vm-fault-map-lock \
 	tests/test-clock-order
+
+# One network card, whose interrupt line the test raises itself.
+tests/test-intr-orphan: QEMU_OPTS += -nic none -device e1000e
 
 # The keyboard and display driver.
 if !PLATFORM_xen
