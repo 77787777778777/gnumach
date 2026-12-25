@@ -194,7 +194,7 @@ ioapic_write_entry(int apic, int pin, struct ioapic_route_entry e)
 
 /* When toggling the interrupt via mask, write low word only */
 static void
-ioapic_toggle_entry(int apic, int pin, int mask)
+ioapic_toggle_entry(unsigned int apic, unsigned int pin, unsigned int mask)
 {
     union ioapic_route_entry_union entry;
 
@@ -289,9 +289,9 @@ lapic_enable_timer(void)
 }
 
 void
-ioapic_toggle(int pin, int mask)
+ioapic_toggle(unsigned int pin, unsigned int mask)
 {
-    int apic = 0;
+    unsigned int apic = 0;
     ioapic_toggle_entry(apic, pin, mask);
 }
 

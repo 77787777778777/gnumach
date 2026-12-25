@@ -268,7 +268,7 @@ void lapic_disable(void);
 void lapic_enable(void);
 void lapic_enable_timer(void);
 void calibrate_lapic_timer(void);
-void ioapic_toggle(int pin, int mask);
+void ioapic_toggle(unsigned int pin, unsigned int mask);
 void ioapic_configure(void);
 
 void hpet_init(void);
@@ -324,8 +324,8 @@ extern struct irqinfo irqinfo[];
 #define IOAPIC_ACTIVE_LOW              1
 #define IOAPIC_EDGE_TRIGGERED          0
 #define IOAPIC_LEVEL_TRIGGERED         1
-#define IOAPIC_MASK_ENABLED            0
-#define IOAPIC_MASK_DISABLED           1
+#define IOAPIC_MASK_ENABLED            0U
+#define IOAPIC_MASK_DISABLED           1U
 
 #define APIC_MSR                       0x1b
 #define APIC_MSR_BSP                   0x100 /* Processor is a BSP */
