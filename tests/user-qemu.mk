@@ -285,7 +285,8 @@ USER_TESTS := \
 	tests/test-default-pset-cpus \
 	tests/test-default-pset-cpus-all \
 	tests/test-clock-jump \
-	tests/test-clock-order
+	tests/test-clock-order \
+	tests/test-intr-share
 
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 
@@ -301,6 +302,9 @@ tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# One network card, whose interrupt line the test raises itself.
+tests/test-intr-share: QEMU_OPTS += -nic none -device e1000e
 
 #
 # helpers for interactive test run and debug
