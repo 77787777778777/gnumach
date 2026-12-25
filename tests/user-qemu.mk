@@ -306,6 +306,12 @@ USER_TESTS := \
 	tests/test-clock-jump \
 	tests/test-clock-order
 
+# The keyboard and display driver.
+if !PLATFORM_xen
+USER_TESTS += \
+	tests/test-kd-open
+endif
+
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 
 # Tests whose fault shows only while a debugger holds a window open.  "make
