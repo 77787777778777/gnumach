@@ -271,6 +271,7 @@ USER_TESTS := \
 	tests/test-wire-future \
 	tests/test-vm-copy-zero \
 	tests/test-vm-copy-unavailable \
+	tests/test-vm-copy-overwrite \
 	tests/test-machmsg \
 	tests/test-vm-proxy \
 	tests/test-msg-rcv-buffer \
@@ -309,6 +310,9 @@ tests/test-default-pset-cpus: QEMU_SMP = 4
 tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# Here one thread copies while another changes the map.
+tests/test-vm-copy-overwrite.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 # How soon the kernel uses which memory depends on how much there is.
 tests/test-low-memory: QEMU_OPTS += -m 256
