@@ -56,7 +56,7 @@ void
 thread_go(
 	thread_t thread)
 {
-	int	state;
+	unsigned int	state;
 	spl_t	s;
 
 	s = splsched();

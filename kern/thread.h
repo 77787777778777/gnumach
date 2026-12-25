@@ -119,13 +119,13 @@ struct thread {
 /*
  *	Thread states [bits or'ed]
  */
-#define TH_WAIT			0x01	/* thread is queued for waiting */
-#define TH_SUSP			0x02	/* thread has been asked to stop */
-#define TH_RUN			0x04	/* thread is running or on runq */
-#define TH_UNINT		0x08	/* thread is waiting uninteruptibly */
-#define	TH_HALTED		0x10	/* thread is halted at clean point ? */
+#define TH_WAIT			0x01U	/* thread is queued for waiting */
+#define TH_SUSP			0x02U	/* thread has been asked to stop */
+#define TH_RUN			0x04U	/* thread is running or on runq */
+#define TH_UNINT		0x08U	/* thread is waiting uninteruptibly */
+#define	TH_HALTED		0x10U	/* thread is halted at clean point ? */
 
-#define TH_IDLE			0x80	/* thread is an idle thread */
+#define TH_IDLE			0x80U	/* thread is an idle thread */
 
 #define	TH_SCHED_STATE	(TH_WAIT|TH_SUSP|TH_RUN|TH_UNINT)
 

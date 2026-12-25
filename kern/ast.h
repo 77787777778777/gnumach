@@ -48,12 +48,12 @@
  *	Bits for reasons
  */
 
-#define	AST_ZILCH	0x0
-#define AST_HALT	0x1
-#define AST_TERMINATE	0x2
-#define AST_BLOCK	0x4
-#define AST_NETWORK	0x8
-#define AST_NETIPC	0x10
+#define	AST_ZILCH	0x0U
+#define AST_HALT	0x1U
+#define AST_TERMINATE	0x2U
+#define AST_BLOCK	0x4U
+#define AST_NETWORK	0x8U
+#define AST_NETIPC	0x10U
 
 #define	AST_SCHEDULING	(AST_HALT|AST_TERMINATE|AST_BLOCK)
 

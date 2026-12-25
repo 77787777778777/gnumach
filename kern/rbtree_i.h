@@ -85,9 +85,9 @@ static inline int rbtree_check_alignment(const struct rbtree_node *node)
 /*
  * Return true if the given index is a valid child index.
  */
-static inline int rbtree_check_index(int index)
+static inline int rbtree_check_index(unsigned int index)
 {
-    return index == (index & 1);
+    return index <= 1U;
 }
 
 /*
