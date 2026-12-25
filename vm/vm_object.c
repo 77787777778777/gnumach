@@ -703,8 +703,10 @@ void memory_object_release(
 	/*
 	 *	Keep a reference to pager port;
 	 *	the terminate might otherwise release all references.
+	 *	The pager can be using the port on another processor,
+	 *	so count with the port locked.
 	 */
-	ip_reference(pager);
+	ipc_port_reference(pager);
 
 	/*
 	 *	Terminate the pager.
@@ -717,9 +719,10 @@ void memory_object_release(
 	vm_object_pager_wakeup(pager);
 
 	/*
-	 *	Release reference to pager port.
+	 *	Release reference to pager port.  It is the last one
+	 *	if the pager has destroyed the port by now.
 	 */
-	ip_release(pager);
+	ipc_port_release(pager);
 }
 
 /*
