@@ -367,8 +367,9 @@ ds_device_intr_register (device_t dev, int id,
   if (err == D_SUCCESS)
     {
       /* If the port is installed successfully, increase its reference by 1.
-       * Thus, the port won't be destroyed after its task is terminated. */
-      ip_reference (receive_port);
+       * Thus, the port won't be destroyed after its task is terminated.
+       * Messages can come and go on it, so count with the port locked.  */
+      ipc_port_reference (receive_port);
     }
   return err;
 #endif /* MACH_XEN */
