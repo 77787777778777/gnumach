@@ -165,7 +165,7 @@ db_examine(
 			db_printf(":\t");
 			break;
 		    case 'm':
-			db_next = db_xcdump(addr, size, count + 1, task);
+			db_next = (db_addr_t) db_xcdump(addr, size, count + 1, task);
 			return;
 		    default:
 			if (db_print_position() == 0) {
@@ -575,7 +575,7 @@ db_search_cmd(
 	    }
 	} else {
 	    db_unread_token(t);
-	    count = -1;		/* effectively forever */
+	    count = (db_addr_t) -1;		/* effectively forever */
 	}
 	if (thread_flag) {
 	    if (!db_get_next_thread(&thread, 0))
@@ -599,7 +599,7 @@ db_search(
 		db_prev = addr;
 		if ((db_get_task_value(addr, size, FALSE, task) & mask) == value)
 			break;
-		addr += size;
+		addr += (db_addr_t) size;
 	}
 	db_next = addr;
 }
@@ -625,13 +625,13 @@ db_xcdump(
 	    db_prev = addr;
 	    if (off == 0) {
 		db_printf("%s:\n", name);
-		off = -1;
+		off = (db_addr_t) -1;
 	    }
 	    db_printf("%0*X:%s", 2*sizeof(db_addr_t), addr,
 	    		(size != 1)? " ": "");
 	    bcount = ((n > DB_XCDUMP_NC)? DB_XCDUMP_NC: n);
-	    if (trunc_page(addr) != trunc_page(addr+bcount-1)) {
-		db_addr_t next_page_addr = trunc_page(addr+bcount-1);
+	    if (trunc_page(addr) != trunc_page((addr + (db_addr_t) bcount) - 1)) {
+		db_addr_t next_page_addr = trunc_page((addr + (db_addr_t) bcount) - 1);
 		if (!DB_CHECK_ACCESS(next_page_addr, sizeof(int), task))
 		    bcount = next_page_addr - addr;
 	    }
@@ -644,7 +644,7 @@ db_xcdump(
 			db_printf(" ");
 		value = db_get_task_value(addr, size, FALSE, task);
 		db_printf("%0*x ", size*2, value);
-		addr += size;
+		addr += (db_addr_t) size;
 		db_find_task_sym_and_offset(addr, &name, &off, task);
 	    }
 	    db_printf("%*s",

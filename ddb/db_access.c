@@ -53,7 +53,7 @@ int db_access_level = DB_ACCESS_LEVEL;
  * So don't you put no more Us in it. Or Ls either.
  * Otherwise there is no point having it, n'est pas ?
  */
-static int db_extend[sizeof(int)+1] = {	/* table for sign-extending */
+static unsigned int db_extend[sizeof(int)+1] = {	/* table for sign-extending */
 	0,
 	0xFFFFFF80,
 	0xFFFF8000,

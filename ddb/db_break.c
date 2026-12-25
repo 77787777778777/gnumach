@@ -255,7 +255,7 @@ db_check_breakpoint_valid(void)
 		}
 		if (bkpt->threads == 0) {
 		    db_put_task_value(bkpt->address, BKPT_SIZE,
-				 bkpt->bkpt_inst, bkpt->task);
+				    (db_expr_t) bkpt->bkpt_inst, bkpt->task);
 		    *bkptp = bkpt->link;
 		    db_breakpoint_free(bkpt);
 		    continue;
@@ -413,7 +413,7 @@ db_set_breakpoints(void)
 								task);
 		    if (inst == BKPT_SET(inst))
 			continue;
-		    bkpt->bkpt_inst = inst;
+		    bkpt->bkpt_inst = (db_addr_t) inst;
 		    db_put_task_value(bkpt->address,
 				BKPT_SIZE,
 				BKPT_SET(bkpt->bkpt_inst), task);
@@ -466,7 +466,7 @@ db_clear_breakpoints(void)
 			continue;
 		    }
 		    db_put_task_value(bkpt->address, BKPT_SIZE,
-				 bkpt->bkpt_inst, task);
+				    (db_expr_t) bkpt->bkpt_inst, task);
 		    bkpt->flags &= ~BKPT_SET_IN_MEM;
 		}
 		bkptp = &bkpt->link;
@@ -502,7 +502,7 @@ db_set_temp_breakpoint(
 	    db_printf("Too many thread_breakpoints.\n");
 	    return 0;
 	}
-	bkpt->bkpt_inst = db_get_task_value(bkpt->address, BKPT_SIZE,
+	bkpt->bkpt_inst = (db_addr_t) db_get_task_value(bkpt->address, BKPT_SIZE,
 						FALSE, task);
 	db_put_task_value(bkpt->address, BKPT_SIZE,
 				BKPT_SET(bkpt->bkpt_inst), task);
@@ -514,7 +514,7 @@ db_delete_temp_breakpoint(
 	task_t		task,
 	db_breakpoint_t	bkpt)
 {
-	db_put_task_value(bkpt->address, BKPT_SIZE, bkpt->bkpt_inst, task);
+	db_put_task_value(bkpt->address, BKPT_SIZE, (db_expr_t) bkpt->bkpt_inst, task);
 	db_delete_thread_breakpoint(bkpt, 0);
 	db_breakpoint_free(bkpt);
 }

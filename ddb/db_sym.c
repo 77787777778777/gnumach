@@ -340,11 +340,11 @@ db_search_in_task_symbol(
   vm_map_t	map_for_val;
 
   map_for_val = (task == TASK_NULL)? VM_MAP_NULL: task->map;
-  newdiff = diff = ~0;
+  newdiff = diff = ~0U;
   db_last_symtab = (db_symtab_t *) 0;
   for (sp = &db_symtabs[0], i = 0; i < db_nsymtab;  sp++, i++)
     {
-      newdiff = ~0;
+      newdiff = ~0U;
       if ((vm_map_t)sp->map_pointer == VM_MAP_NULL ||
 	  (vm_map_t)sp->map_pointer == map_for_val)
 	{
@@ -478,7 +478,7 @@ db_printsym(
 	db_expr_t	off,
 	db_strategy_t	strategy)
 {
-	db_task_printsym(off, strategy, TASK_NULL);
+	db_task_printsym((db_addr_t) off, strategy, TASK_NULL);
 }
 
 boolean_t

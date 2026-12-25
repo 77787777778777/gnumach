@@ -158,7 +158,7 @@ elf_db_search_symbol (db_symtab_t *stab,
 		      db_expr_t *diffp)	/* in/out */
 {
   struct db_symtab_elf *self = (struct db_symtab_elf *) stab;
-  unsigned long	diff = *diffp;
+  db_addr_t	diff = (db_addr_t) *diffp;
   Elf_Sym *s, *symp = NULL;
 
   for (s = self->start; s < self->end; s++) {
@@ -188,9 +188,9 @@ elf_db_search_symbol (db_symtab_t *stab,
   }
 
   if (symp == NULL)
-    *diffp = off;
+    *diffp = (db_expr_t) off;
   else
-    *diffp = diff;
+    *diffp = (db_expr_t) diff;
 
   return (db_sym_t) symp;
 }
@@ -210,7 +210,7 @@ elf_db_symbol_values (db_symtab_t *stab,
   if (namep)
     *namep = &self->strings[s->st_name];
   if (valuep)
-    *valuep = s->st_value;
+    *valuep = (db_expr_t) s->st_value;
 }
 
 /*

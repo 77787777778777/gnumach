@@ -96,7 +96,7 @@ db_write_cmd(
 	    	2*sizeof(db_expr_t), old_value,
 		2*sizeof(db_expr_t), new_value);
 	    db_put_task_value(addr, size, new_value, task);
-	    addr += size;
+	    addr += (db_addr_t) size;
 
 	    wrote_one = TRUE;
 	}
@@ -105,7 +105,7 @@ db_write_cmd(
 	    db_error("Nothing written.\n");
 
 	db_next = addr;
-	db_prev = addr - size;
+	db_prev = addr - (db_addr_t) size;
 }
 
 #endif /* MACH_KDB */

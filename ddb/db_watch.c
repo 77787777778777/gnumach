@@ -219,9 +219,9 @@ db_deletewatch_cmd(
 {
 	task_t		task;
 
-	if (db_get_task(modif, &task, addr) < 0)
+	if (db_get_task(modif, &task, (db_addr_t) addr) < 0)
 	    return;
-	db_delete_watchpoint(task, addr);
+	db_delete_watchpoint(task, (db_addr_t) addr);
 }
 
 /* Set watchpoint */
@@ -237,13 +237,13 @@ db_watchpoint_cmd(
 	db_expr_t	value;
 	task_t		task;
 
-	if (db_get_task(modif, &task, addr) < 0)
+	if (db_get_task(modif, &task, (db_addr_t) addr) < 0)
 	    return;
 	if (db_expression(&value))
 	    size = (vm_size_t) value;
 	else
 	    size = sizeof(int);
-	db_set_watchpoint(task, addr, size);
+	db_set_watchpoint(task, (db_addr_t) addr, size);
 }
 
 /* list watchpoints */
