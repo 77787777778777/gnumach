@@ -131,6 +131,13 @@ extern void clock_catchup (void);
    horizon.  */
 extern int timeout_next_tick (void);
 
+/* The tick stops; master CPU only.  */
+extern void timeout_tick_stops (void);
+
+/* The ticks since boot, those not yet counted while the tick is
+   stopped included, rounded up: what a deadline is reckoned from.  */
+extern unsigned long timeout_ticks_now (void);
+
 /*
  * Record a timestamp in STAMP.  Records values in the boot-time clock
  * frame.
