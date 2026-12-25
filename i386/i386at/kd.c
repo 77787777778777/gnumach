@@ -1134,7 +1134,6 @@ kdinit(void)
 	k_comm |= K_CB_ENBLIRQ;		/* enable interrupt */
 	kd_sendcmd(KC_CMD_WRITE);	/* write new ctlr command byte */
 	kd_senddata(k_comm);
-	unmask_irq(KBD_IRQ);
 	kd_initialized = TRUE;
 
 #if	ENABLE_IMMEDIATE_CONSOLE
@@ -1159,6 +1158,12 @@ kdinit(void)
 
 	/* Allocate the input buffer.  */
 	ttychars(&kd_tty);
+
+	/* Only now: the controller raises the keyboard interrupt for each
+	   answer polled for above, and the boot processor takes it and reads
+	   the answer.  A processor which polls for it on another one waits
+	   for ever, as spltty() keeps out its own interrupts only.  */
+	unmask_irq(KBD_IRQ);
 }
 
 /*
