@@ -281,6 +281,7 @@ USER_TESTS := \
 	tests/test-thread-wait-race \
 	tests/test-uninterruptible-aging \
 	tests/test-thread-abort-race \
+	tests/test-timeout-processors \
 	tests/test-processor-sets \
 	tests/test-default-pset-cpus \
 	tests/test-default-pset-cpus-all \
