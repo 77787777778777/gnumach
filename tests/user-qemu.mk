@@ -270,6 +270,7 @@ USER_TESTS := \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
 	tests/test-pte-dirty \
+	tests/test-vm-copy-shadow \
 	tests/test-thread-self-state-fp \
 	tests/test-thread-wait-race \
 	tests/test-thread-abort-race \
@@ -278,6 +279,10 @@ USER_TESTS := \
 	tests/test-default-pset-cpus-all
 
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
+
+# In this one, copies are made while other threads read the previous ones.
+tests/test-vm-copy-shadow: QEMU_SMP = 4
+tests/test-vm-copy-shadow.iso: GNUMACH_ARGS += default_pset_cpus=4
 
 # The same checks with two of four processors in the default set, and with
 # more processors asked for than there are.
