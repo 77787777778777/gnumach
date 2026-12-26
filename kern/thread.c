@@ -466,7 +466,7 @@ kern_return_t thread_create(
 	new_thread->cpu_usage = TIMER_RATE * SCHED_SCALE /
 				(pset->load_average >= SCHED_SCALE ?
 				  pset->load_average : SCHED_SCALE);
-	new_thread->sched_usage = TIMER_RATE * SCHED_SCALE;
+	new_thread->sched_usage = TIMER_RATE / SCHED_TICKS * SCHED_SCALE;
 
 	/*
 	 *	Lock both the processor set and the task,
@@ -1688,11 +1688,16 @@ kern_return_t thread_info(
 	    /*
 	     *	To calculate cpu_usage, first correct for timer rate,
 	     *	then for 5/8 ageing.  The correction factor [3/5] is
-	     *	(1/(5/8) - 1).
+	     *	(1/(5/8) - 1).  The time from one ageing to the next is
+	     *	SCHED_TICKS times a whole number of clock ticks, which may
+	     *	be a little less than a second.
 	     */
 	    basic_info->cpu_usage = thread->cpu_usage /
 					(TIMER_RATE/TH_USAGE_SCALE);
 	    basic_info->cpu_usage = (basic_info->cpu_usage * 3) / 5;
+	    basic_info->cpu_usage = basic_info->cpu_usage * hz /
+					(hz / SCHED_TICKS * SCHED_TICKS);
+
 	    flags = 0;
 	    if (thread->state & TH_SWAPPED)
 		flags |= TH_FLAGS_SWAPPED;
@@ -1722,7 +1727,8 @@ kern_return_t thread_info(
 	    if (state == TH_STATE_RUNNING)
 		basic_info->sleep_time = 0;
 	    else
-		basic_info->sleep_time = sched_tick - thread->sched_stamp;
+		basic_info->sleep_time = (sched_tick - thread->sched_stamp)
+					/ SCHED_TICKS;
 
 	    thread_unlock(thread);
 	    splx(s);
@@ -2517,7 +2523,7 @@ void consider_thread_collect(void)
 	if (thread_collect_allowed &&
 	    (sched_tick >
 	     (thread_collect_last_tick +
-	      thread_collect_max_rate / (hz / 1)))) {
+	      thread_collect_max_rate / (hz / SCHED_TICKS)))) {
 		thread_collect_last_tick = sched_tick;
 		thread_collect_scan();
 	}
