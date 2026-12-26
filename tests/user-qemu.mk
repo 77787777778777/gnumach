@@ -286,6 +286,7 @@ USER_TESTS := \
 	tests/test-msg-dead-right \
 	tests/test-task \
 	tests/test-vm-copy-overwrite \
+	tests/test-task-list-race \
 	tests/test-threads \
 	tests/test-idle-wakeup \
 	tests/test-intr-port-refs \
@@ -336,9 +337,10 @@ tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
 
-# In these, two threads use the same port at a time.
+# In these, two threads use the same port or the same tasks at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-task-list-race.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 # One network card, whose interrupt line the test raises itself.
 tests/test-intr-orphan: QEMU_OPTS += -nic none -device e1000e
