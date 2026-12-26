@@ -271,6 +271,7 @@ USER_TESTS := \
 	tests/test-task \
 	tests/test-threads \
 	tests/test-clock-processors \
+	tests/test-com-output \
 	tests/test-idle-wakeup \
 	tests/test-intr-port-refs \
 	tests/test-clock-rate \
@@ -301,6 +302,9 @@ tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# A second serial port to write to.
+tests/test-com-output: QEMU_OPTS += -serial null
 
 #
 # helpers for interactive test run and debug
