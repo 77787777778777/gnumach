@@ -274,6 +274,7 @@ USER_TESTS := \
 	tests/test-vm-proxy-dead \
 	tests/test-syscalls \
 	tests/test-wire-future \
+	tests/test-vm-copy-reuse \
 	tests/test-vm-copy-zero \
 	tests/test-vm-copy-shadow \
 	tests/test-vm-copy-unavailable \
