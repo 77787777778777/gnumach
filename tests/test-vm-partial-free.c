@@ -25,6 +25,7 @@
 #include <mach/machine/vm_param.h>
 #include <mach/memory_object.h>
 #include <mach/message.h>
+#include <mach/processor_info.h>
 #include <mach/std_types.h>
 #include <mach/mach_types.h>
 #include <mach/vm_param.h>
@@ -741,9 +742,220 @@ test_remote_gsync (void)
   KERNEL_CALL (task_terminate (child));
 }
 
+/* Check that every word in [addr, addr + size) is zero.  */
+static void
+check_all_zero_words (vm_address_t addr, vm_size_t size, const char *what)
+{
+  vm_size_t o;
+
+  for (o = 0; o < size; o += sizeof (unsigned int))
+    if (*(volatile unsigned int *) (addr + o) != 0)
+      {
+        printf ("%s: word at offset %u holds 0x%x, expected 0\n",
+                what, (unsigned int) o,
+                *(volatile unsigned int *) (addr + o));
+        FAILURE (what);
+      }
+}
+
+#define RACE_SENTINEL 0x13579bdfu
+
+/* Every word is either zero (from vm_copy) or what the writer stores.  */
+static void
+check_zero_or_sentinel (vm_address_t addr, vm_size_t size, const char *what)
+{
+  vm_size_t o;
+
+  for (o = 0; o < size; o += sizeof (unsigned int))
+    {
+      unsigned int v = *(volatile unsigned int *) (addr + o);
+
+      if (v != 0 && v != RACE_SENTINEL)
+        {
+          printf ("%s: word at offset %u holds 0x%x\n",
+                  what, (unsigned int) o, v);
+          FAILURE (what);
+        }
+    }
+}
+
+static void
+move_to_other_processor (thread_t thread)
+{
+  processor_set_name_array_t psets = 0;
+  mach_msg_type_number_t npsets = 0, i;
+  mach_port_t assigned = MACH_PORT_NULL;
+
+  KERNEL_CALL (task_get_assignment (mach_task_self (), &assigned));
+  KERNEL_CALL (host_processor_sets (mach_host_self (), &psets, &npsets));
+  for (i = 0; i < npsets; i++)
+    {
+      mach_port_t control = MACH_PORT_NULL;
+
+      if (psets[i] == assigned)
+        continue;
+      KERNEL_CALL (host_processor_set_priv (host_priv (), psets[i],
+                                            &control));
+      KERNEL_CALL (thread_assign (thread, control));
+      return;
+    }
+}
+
+static void
+test_copy_release_middle (void)
+{
+  const vm_size_t part = 16 * MB;
+  vm_address_t base = allocate (3 * part);
+  vm_address_t src = allocate (part);
+  natural_t before;
+
+  fill (base, 0, 3 * part, 21);
+
+  before = free_pages ();
+  KERNEL_CALL (vm_copy (mach_task_self (), src, part, base + part));
+  expect_freed (before, part, "vm_copy middle");
+  check (base, 0, part, 21, "vm_copy front");
+  check_all_zero_words (base + part, part, "vm_copy middle");
+  check (base + 2 * part, 2 * part, part, 21, "vm_copy back");
+
+  /* Writing the destination must not put anything into the source: the
+     copy of untouched memory must not be copy on write.  */
+  fill (base + part, 0, part, 22);
+  check_all_zero_words (src, part, "untouched source after writing dest");
+  check (base + part, 0, part, 22, "dest after writing dest");
+
+  /* Reading the source afterwards still gives zeros only.  */
+  check_zero (src, part, "source after reading it");
+
+  deallocate (src, part);
+  deallocate (base, 3 * part);
+}
+
+/* A thread on another processor writes new memory again and again, and
+   vm_copy replaces that memory, in most rounds while the writer is still
+   getting its pages.  What vm_copy gives back serves as new memory at once:
+   if the writer still reached such a page, its words would appear there.  */
+#define COPY_RACE_ROUNDS 40
+
+static volatile unsigned int copy_race_round;	/* begun */
+static volatile unsigned int copy_race_over;	/* the writer may stop */
+static volatile unsigned int copy_race_left;	/* the writer has stopped */
+static vm_address_t copy_race_addr;
+static vm_size_t copy_race_size;
+
+static void
+copy_race_writer (void *arg)
+{
+  unsigned int round;
+  vm_size_t o;
+
+  (void) arg;
+  for (round = 1; round <= COPY_RACE_ROUNDS; round++)
+    {
+      while (__atomic_load_n (&copy_race_round, __ATOMIC_ACQUIRE) < round)
+        ;
+      do
+        for (o = 0; o < copy_race_size; o += sizeof (unsigned int))
+          *(volatile unsigned int *) (copy_race_addr + o) = RACE_SENTINEL;
+      while (__atomic_load_n (&copy_race_over, __ATOMIC_ACQUIRE) < round);
+      __atomic_store_n (&copy_race_left, round, __ATOMIC_RELEASE);
+    }
+  thread_terminate (mach_thread_self ());
+}
+
+static void
+test_copy_release_concurrent (void)
+{
+  host_basic_info_data_t info;
+  mach_msg_type_number_t count = HOST_BASIC_INFO_COUNT;
+  const vm_size_t part = 4 * MB;
+  vm_address_t base, probe, src = allocate (part);
+  unsigned int round;
+
+  KERNEL_CALL (host_info (mach_host_self (), HOST_BASIC_INFO,
+                          (host_info_t) &info, &count));
+  if (info.avail_cpus < 2)
+    {
+      printf ("SKIPPED: vm_copy race needs two processors\n");
+      deallocate (src, part);
+      return;
+    }
+
+  copy_race_size = part;
+  move_to_other_processor (test_thread_start (mach_task_self (),
+                                              copy_race_writer, NULL));
+
+  for (round = 1; round <= COPY_RACE_ROUNDS; round++)
+    {
+      volatile unsigned int delay;
+
+      base = allocate (3 * part);
+      fill (base, 0, part, 23);
+      fill (base, 2 * part, part, 23);
+
+      copy_race_addr = base + part;
+      __atomic_store_n (&copy_race_round, round, __ATOMIC_RELEASE);
+      for (delay = round * 40000; delay > 0; delay--)
+        ;
+      KERNEL_CALL (vm_copy (mach_task_self (), src, part, base + part));
+
+      probe = allocate (part);
+      check_all_zero_words (probe, part, "new memory after vm_copy");
+      check_all_zero_words (probe, part, "the same memory a little later");
+      deallocate (probe, part);
+
+      __atomic_store_n (&copy_race_over, round, __ATOMIC_RELEASE);
+      while (__atomic_load_n (&copy_race_left, __ATOMIC_ACQUIRE) < round)
+        ;
+      check_zero_or_sentinel (base + part, part, "middle after the race");
+      check (base, 0, part, 23, "front after the race");
+      check (base + 2 * part, 2 * part, part, 23, "back after the race");
+      deallocate (base, 3 * part);
+    }
+
+  check_all_zero_words (src, part, "source still untouched after the race");
+  printf ("vm_copy race: %u rounds\n", COPY_RACE_ROUNDS);
+  deallocate (src, part);
+}
+
+/* A second reference to the old object from another range of this task:
+   replacing part of one range must not release pages the other range uses.  */
+static void
+test_copy_release_second_ref (void)
+{
+  const vm_size_t part = 16 * MB;
+  vm_address_t base = allocate (3 * part);
+  vm_address_t other = allocate (part);
+  vm_address_t src = allocate (part);
+  natural_t before, after;
+
+  fill (base, 0, 3 * part, 31);
+  KERNEL_CALL (vm_copy (mach_task_self (), base + part, part, other));
+  before = free_pages ();
+
+  KERNEL_CALL (vm_copy (mach_task_self (), src, part, base + part));
+  after = free_pages ();
+
+  printf ("vm_copy with second reference: free pages %u -> %u (middle %u pages)\n",
+          before, after, (unsigned int) (part / vm_page_size));
+  ASSERT (after < before + (part / vm_page_size) / 2,
+          "pages still used by the second range were not released");
+  check (other, part, part, 31, "other range keeps its pages");
+  check_all_zero_words (base + part, part, "replaced middle reads zero");
+  check (base, 0, part, 31, "front keeps its pages");
+  check (base + 2 * part, 2 * part, part, 31, "back keeps its pages");
+
+  deallocate (src, part);
+  deallocate (other, part);
+  deallocate (base, 3 * part);
+}
+
 int
 main (int argc, char *argv[], int envc, char *envp[])
 {
+  test_copy_release_middle ();
+  test_copy_release_concurrent ();
+  test_copy_release_second_ref ();
   test_cost ();
   test_copied_to_child ();
   test_shared_with_child ();
