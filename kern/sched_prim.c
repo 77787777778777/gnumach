@@ -1105,13 +1105,35 @@ void compute_my_priority(
 void recompute_priorities(void *param)
 {
 	sched_tick++;		/* age usage one more time */
-	set_timeout(&recompute_priorities_timer, hz);
+	/* set_timeout adds a tick.  */
+	set_timeout(&recompute_priorities_timer, hz / SCHED_TICKS - 1);
 	/*
 	 *	Wakeup scheduler thread.
 	 */
 	if (sched_thread_id != THREAD_NULL) {
 		clear_wait(sched_thread_id, THREAD_AWAKENED, FALSE);
 	}
+}
+
+/*
+ *	Return USAGE aged TICKS times, at least once: 5/8 ** TICKS of it,
+ *	which the two shifts in the wait_shift array approximate, or nothing
+ *	after more than 30.
+ */
+static unsigned int aged_usage(
+	unsigned int	usage,
+	unsigned int	ticks)
+{
+	shift_t		shiftp;
+
+	if (ticks > 30)
+		return 0;
+
+	shiftp = &wait_shift[ticks];
+	if (shiftp->shift2 > 0)
+		return (usage >> shiftp->shift1) + (usage >> shiftp->shift2);
+	else
+		return (usage >> shiftp->shift1) - (usage >> -(shiftp->shift2));
 }
 
 /*
@@ -1125,49 +1147,31 @@ void recompute_priorities(void *param)
 void update_priority(
 	thread_t	thread)
 {
-	unsigned int	ticks;
-	shift_t		shiftp;
+	unsigned int	stamp = thread->sched_stamp;
+	unsigned int	ticks, seconds;
 	int		temp_pri;
 
-	ticks = sched_tick - thread->sched_stamp;
+	ticks = sched_tick - stamp;
 
 	assert(ticks != 0);
 
 	/*
-	 *	If asleep for more than 30 seconds forget all
-	 *	cpu_usage, else catch up on missed aging.
-	 *	5/8 ** n is approximated by the two shifts
-	 *	in the wait_shift array.
+	 *	Catch up on missed aging.  sched_usage, which makes the
+	 *	priority, is aged with every sched_tick.  cpu_usage, which
+	 *	thread_info tells, is aged once a second and until then does
+	 *	not get what the thread has used since.
 	 */
 	thread->sched_stamp += ticks;
+	seconds = thread->sched_stamp / SCHED_TICKS - stamp / SCHED_TICKS;
 	thread_timer_delta(thread);
-	if (ticks >  30) {
-		thread->cpu_usage = 0;
-		thread->sched_usage = 0;
-	}
-	else {
-		thread->cpu_usage += thread->cpu_delta;
-		thread->sched_usage += thread->sched_delta;
-		shiftp = &wait_shift[ticks];
-		if (shiftp->shift2 > 0) {
-		    thread->cpu_usage =
-			(thread->cpu_usage >> shiftp->shift1) +
-			(thread->cpu_usage >> shiftp->shift2);
-		    thread->sched_usage =
-			(thread->sched_usage >> shiftp->shift1) +
-			(thread->sched_usage >> shiftp->shift2);
-		}
-		else {
-		    thread->cpu_usage =
-			(thread->cpu_usage >> shiftp->shift1) -
-			(thread->cpu_usage >> -(shiftp->shift2));
-		    thread->sched_usage =
-			(thread->sched_usage >> shiftp->shift1) -
-			(thread->sched_usage >> -(shiftp->shift2));
-		}
-	}
-	thread->cpu_delta = 0;
+	thread->sched_usage = aged_usage(thread->sched_usage
+					 + thread->sched_delta, ticks);
 	thread->sched_delta = 0;
+	if (seconds != 0) {
+		thread->cpu_usage = aged_usage(thread->cpu_usage
+					       + thread->cpu_delta, seconds);
+		thread->cpu_delta = 0;
+	}
 	/*
 	 *	Recompute priority if appropriate.
 	 */
@@ -1862,16 +1866,23 @@ void idle_thread(void)
  */
 static void sched_thread_continue(void)
 {
+    static unsigned int	last_mach_factor;
+
     while (TRUE) {
-	(void) compute_mach_factor();
+	/*
+	 *	The load averages are made for one sample a second.
+	 */
+	if (sched_tick - last_mach_factor >= SCHED_TICKS) {
+		last_mach_factor = sched_tick;
+		(void) compute_mach_factor();
+	}
 
 	/*
-	 *	Check for stuck threads.  This can't be done off of
-	 *	the callout queue because it requires operations that
-	 *	can't be used from interrupt level.
+	 *	Age the threads which wait for a processor.  This can't be
+	 *	done off of the callout queue because it requires operations
+	 *	that can't be used from interrupt level.
 	 */
-	if (sched_tick & 1)
-	    	do_thread_scan();
+	do_thread_scan();
 
 	assert_wait((event_t) 0, FALSE);
 	counter(c_sched_thread_block++);
@@ -1894,12 +1905,12 @@ void sched_thread(void)
     /*NOTREACHED*/
 }
 
-#define	MAX_STUCK_THREADS	16
+#define	MAX_STUCK_THREADS	128
 
 /*
  *	do_thread_scan: scan for stuck threads.  A thread is stuck if
  *	it is runnable but its priority is so low that it has not
- *	run for several seconds.  Its priority should be higher, but
+ *	run since the last sched_tick.  Its priority should be higher, but
  *	won't be until it runs and calls update_priority.  The scanner
  *	finds these threads and does the updates.
  *
@@ -1966,7 +1977,7 @@ do_runq_scan(
 		    thread_t next = (thread_t) queue_next(&thread->links);
 
 		    if (thread_has_to_run(thread) &&
-			sched_tick - thread->sched_stamp > 1) {
+			sched_tick != thread->sched_stamp) {
 			    /*
 			     *	Stuck, save its id for later.
 			     */
@@ -2038,12 +2049,13 @@ void do_thread_scan(void)
 	    }
 
 	    /*
-	     *	Ok, we now have a collection of candidates -- fix them.
+	     *	Ok, we now have a collection of candidates -- fix them, the
+	     *	first one first: those with equal priorities keep their turns.
 	     */
 
-	    while (stuck_count > 0) {
-		thread = stuck_threads[--stuck_count];
-		stuck_threads[stuck_count] = THREAD_NULL;
+	    for (i = 0; i < stuck_count; i++) {
+		thread = stuck_threads[i];
+		stuck_threads[i] = THREAD_NULL;
 		s = splsched();
 		thread_lock(thread);
 		if (thread_has_to_run(thread)) {
@@ -2058,6 +2070,7 @@ void do_thread_scan(void)
 		thread_unlock(thread);
 		splx(s);
 	    }
+	    stuck_count = 0;
 	} while (restart_needed);
 }
 
