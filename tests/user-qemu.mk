@@ -295,6 +295,7 @@ USER_TESTS := \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
 	tests/test-exception-reply-port \
+	tests/test-com-output \
 	tests/test-pte-dirty \
 	tests/test-thread-self-state-fp \
 	tests/test-thread-wait-race \
@@ -331,6 +332,9 @@ tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 # How soon the kernel uses which memory depends on how much there is.
 tests/test-low-memory: QEMU_OPTS += -m 256
+
+# A second serial port to write to.
+tests/test-com-output: QEMU_OPTS += -serial null
 
 # A device that interrupts when it is told to.
 tests/test-device-intr: QEMU_OPTS += -device edu
