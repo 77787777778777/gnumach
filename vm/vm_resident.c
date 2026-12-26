@@ -764,6 +764,13 @@ boolean_t vm_page_convert(struct vm_page **mp)
 	vm_page_lock_queues();
 	vm_page_remove(fict_m);
 
+	/*
+	 *	Threads which found the page busy sleep on the address
+	 *	of the fictitious one, and nobody will wake that up later.
+	 *	Let them look again: they will wait for the real page.
+	 */
+	PAGE_WAKEUP(fict_m);
+
 	memcpy(&real_m->vm_page_header,
 	       &fict_m->vm_page_header,
 	       VM_PAGE_BODY_SIZE);
