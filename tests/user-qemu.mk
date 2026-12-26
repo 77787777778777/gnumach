@@ -201,6 +201,9 @@ QEMU_SMP = 2
 QEMU_OPTS += -smp $(QEMU_SMP)
 endif
 
+# This uses up all memory, which takes long where the processor is emulated.
+tests/test-vm-pager-dead: QEMU_OPTS += -m 512
+
 # With much more memory an i686 kernel has another segment, and the pageout
 # daemon can rest as soon as it has moved pages from there.
 tests/test-vm-page-flags: QEMU_OPTS += -m 512
@@ -274,6 +277,7 @@ USER_TESTS := \
 	tests/test-vm-pager-create \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-pager-unreachable \
+	tests/test-vm-pager-dead \
 	tests/test-vm-fault-suspend \
 	tests/test-vm-fault-wakeup \
 	tests/test-vm-proxy-dead \
