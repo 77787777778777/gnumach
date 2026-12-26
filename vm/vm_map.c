@@ -2058,6 +2058,44 @@ vm_map_pageable_all(struct vm_map *map, vm_wire_t flags)
 }
 
 /*
+ *	Release the physical pages of [offset, offset + size) of an unshared
+ *	private anonymous object that a map entry of it no longer refers to.
+ *	The caller must already have removed the pmap entries pointing at them.
+ */
+static void vm_map_entry_release_pages(
+	vm_map_entry_t	entry,
+	vm_object_t	object,
+	vm_offset_t	offset,
+	vm_size_t	size)
+{
+	if (object == VM_OBJECT_NULL || entry->is_shared)
+		return;
+
+	/*
+	 *	If this object has no pager and nobody else
+	 *	can see the pages of this entry, we can
+	 *	release them now.  That is so if our reference
+	 *	is the only one, or if the other references
+	 *	map other parts of the object.  A fault or a
+	 *	pageout in progress holds busy pages.
+	 */
+	vm_object_lock(object);
+	if ((!object->pager_created) &&
+	    (object->paging_in_progress == 0)) {
+		if (object->ref_count == 1)
+			vm_object_page_remove(object,
+				offset,
+				offset + size);
+		else if (object->mapped_once)
+			/* Another may be using a page.  */
+			vm_object_page_remove_idle(object,
+				offset,
+				offset + size);
+	}
+	vm_object_unlock(object);
+}
+
+/*
  *	vm_map_entry_delete:	[ internal use only ]
  *
  *	Deallocate the given entry from the target map.
@@ -2120,28 +2158,7 @@ void vm_map_entry_delete(
 				 entry->offset + size);
 	    } else {
 		pmap_remove(map->pmap, s, e);
-		/*
-		 *	If this object has no pager and nobody else
-		 *	can see the pages of this entry, we can
-		 *	release them now.  That is so if our reference
-		 *	is the only one, or if the other references
-		 *	map other parts of the object.  A fault or a
-		 *	pageout in progress holds busy pages.
-		 */
-		vm_object_lock(object);
-		if ((!object->pager_created) &&
-		    (object->paging_in_progress == 0)) {
-			if (object->ref_count == 1)
-				vm_object_page_remove(object,
-					entry->offset,
-					entry->offset + size);
-			else if (object->mapped_once)
-				/* Another may be using a page.  */
-				vm_object_page_remove_idle(object,
-					entry->offset,
-					entry->offset + size);
-		}
-		vm_object_unlock(object);
+		vm_map_entry_release_pages(entry, object, entry->offset, size);
 	    }
         }
 
@@ -2796,6 +2813,10 @@ start_pass_1:
 				dst_map->pmap,
 				tmp_entry->vme_start,
 				VM_PROT_NONE);
+
+			if (old_object != VM_OBJECT_NULL)
+				vm_map_entry_release_pages(
+					entry, old_object, old_offset, size);
 
 			vm_object_deallocate(old_object);
 
