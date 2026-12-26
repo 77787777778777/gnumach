@@ -282,6 +282,7 @@ USER_TESTS := \
 	tests/test-oolports \
 	tests/test-vm-proxy-nested \
 	tests/test-task \
+	tests/test-vm-copy-overwrite \
 	tests/test-threads \
 	tests/test-idle-wakeup \
 	tests/test-intr-port-refs \
@@ -339,6 +340,8 @@ tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 # One network card, whose interrupt line the test raises itself.
 tests/test-intr-orphan: QEMU_OPTS += -nic none -device e1000e
 tests/test-intr-share: QEMU_OPTS += -nic none -device e1000e
+# Here one thread copies while another changes the map.
+tests/test-vm-copy-overwrite.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 #
 # helpers for interactive test run and debug
