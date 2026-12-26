@@ -196,34 +196,38 @@ MACRO_END
 MACRO_BEGIN								\
 	uint64_t _last_hpc;						\
 	unsigned int _seq;						\
+	int _tick_stopped;						\
 	do {								\
 		_seq = hpc_seq;						\
 		__sync_synchronize();					\
 		_last_hpc = last_hpc_read;				\
+		_tick_stopped = tickless_active;			\
 		(time)->seconds = mtime->time_value.seconds;		\
 		__sync_synchronize();					\
 		(time)->nanoseconds = mtime->time_value.nanoseconds;	\
 		__sync_synchronize();					\
 	} while (((time)->seconds != mtime->check_seconds64)		\
 	      || (_seq & 1) || (_seq != hpc_seq));				\
-	time_value64_add_hpc(time, _last_hpc);				\
+	time_value64_add_hpc(time, _last_hpc, _tick_stopped);		\
 MACRO_END
 
 #define read_mapped_uptime(uptime)					\
 MACRO_BEGIN								\
 	uint64_t _last_hpc;						\
 	unsigned int _seq;						\
+	int _tick_stopped;						\
 	do {								\
 		_seq = hpc_seq;						\
 		__sync_synchronize();					\
 		_last_hpc = last_hpc_read;				\
+		_tick_stopped = tickless_active;			\
 		(uptime)->seconds = mtime->uptime_value.seconds;	\
 		__sync_synchronize();					\
 		(uptime)->nanoseconds = mtime->uptime_value.nanoseconds;\
 		__sync_synchronize();					\
 	} while (((uptime)->seconds != mtime->check_upseconds64)	\
 	      || (_seq & 1) || (_seq != hpc_seq));				\
-	time_value64_add_hpc(uptime, _last_hpc);			\
+	time_value64_add_hpc(uptime, _last_hpc, _tick_stopped);		\
 MACRO_END
 
 
@@ -609,9 +613,12 @@ clock_boottime_update(const struct time_value64 *new_time)
 
 /*
  * Add the time value since last clock interrupt in nanosecond.
+ * TICK_STOPPED tells whether the tick was stopped when LAST_HPC was taken:
+ * by now it may run again.
  */
 static void
-time_value64_add_hpc(time_value64_t *value, uint64_t last_hpc)
+time_value64_add_hpc(time_value64_t *value, uint64_t last_hpc,
+		     int tick_stopped)
 {
 	/* Time since the last clock interrupt in nanosecond.  */
 	int64_t ns = hpclock_read_ns ? hpclock_read_ns() - last_hpc : 0;
@@ -625,7 +632,7 @@ time_value64_add_hpc(time_value64_t *value, uint64_t last_hpc)
 
 	/* Limit the value of ns under the period of a clock interrupt,
 	   unless the tick is stopped and clock_catchup owns the gap.  */
-	if (!tickless_active && ns >= tick * 1000)
+	if (!tick_stopped && ns >= tick * 1000)
 	    /* Let ns stuck at the end of the clock interrupt period when
 	       something bad happens.  */
 	    ns = (tick * 1000) - 1;
