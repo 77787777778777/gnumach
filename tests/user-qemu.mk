@@ -270,6 +270,7 @@ USER_TESTS := \
 	tests/test-msg-dead-right \
 	tests/test-task \
 	tests/test-threads \
+	tests/test-clock-processors \
 	tests/test-idle-wakeup \
 	tests/test-intr-port-refs \
 	tests/test-clock-rate \
