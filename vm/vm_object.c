@@ -3090,7 +3090,7 @@ vm_object_t	vm_object_request_object(
  *	Routine:	vm_object_name
  *	Purpose:
  *		Returns a naked send right to the "name" port associated
- *		with this object.
+ *		with this object, or IP_NULL if it is anonymous memory.
  */
 ipc_port_t	vm_object_name(
 	vm_object_t	object)
@@ -3107,6 +3107,15 @@ ipc_port_t	vm_object_name(
 		vm_object_lock(new_object);
 		vm_object_unlock(object);
 		object = new_object;
+	}
+
+	/*
+	 *	Anonymous memory has no name: it would get one only once
+	 *	some of it was paged out, and a caller could not tell why.
+	 */
+	if (object->internal) {
+		vm_object_unlock(object);
+		return IP_NULL;
 	}
 
 	p = object->pager_name;

@@ -32,6 +32,7 @@
 #include <mach/vm_statistics.h>
 
 #include <gnumach.user.h>
+#include <mach4.user.h>
 #include <mach.user.h>
 #include <mach_host.user.h>
 #include <mach_port.user.h>
@@ -950,12 +951,68 @@ test_copy_release_second_ref (void)
   deallocate (base, 3 * part);
 }
 
+static boolean_t
+region_has_name (vm_address_t addr)
+{
+  vm_address_t start = addr;
+  vm_size_t size = 0;
+  vm_prot_t prot = 0, max_prot = 0;
+  vm_inherit_t inh = 0;
+  boolean_t shared = FALSE;
+  mach_port_t obj = MACH_PORT_NULL;
+  vm_offset_t offset = 0;
+
+  KERNEL_CALL (vm_region (mach_task_self (), &start, &size, &prot, &max_prot,
+                          &inh, &shared, &obj, &offset));
+  ASSERT (start <= addr && addr < start + size, "vm_region covers address");
+  if (obj != MACH_PORT_NULL)
+    {
+      KERNEL_CALL (mach_port_deallocate (mach_task_self (), obj));
+      return TRUE;
+    }
+  return FALSE;
+}
+
+/* Anonymous memory has no object name in vm_region, whether or not it
+   has been given a default pager.  */
+static void
+test_anonymous_has_no_name (void)
+{
+  const vm_size_t size = 2 * MB;
+  vm_address_t base = allocate (size);
+  mach_port_t proxy = MACH_PORT_NULL, manager;
+  vm_offset_t o;
+
+  /* The kernel waits for a default memory manager before it makes a pager.
+     Its messages can wait, the test never needs an answer.  */
+  KERNEL_CALL (mach_port_allocate (mach_task_self (),
+                                   MACH_PORT_RIGHT_RECEIVE, &manager));
+  KERNEL_CALL (vm_set_default_memory_manager (host_priv (), &manager));
+
+  fill (base, 0, size, 30);
+  ASSERT (!region_has_name (base), "anonymous memory before pager");
+
+  /* Creating a region proxy makes the kernel attach a default pager to
+     this anonymous object, without touching its contents.  */
+  KERNEL_CALL (vm_region_create_proxy (mach_task_self (), base, RW, size,
+                                       &proxy));
+  KERNEL_CALL (mach_port_deallocate (mach_task_self (), proxy));
+
+  for (o = 0; o < size; o += vm_page_size)
+    ASSERT (*(volatile unsigned int *) (base + o) == pattern (30, o),
+            "contents unchanged by proxy");
+  ASSERT (!region_has_name (base), "anonymous memory with default pager");
+
+  deallocate (base, size);
+}
+
 int
 main (int argc, char *argv[], int envc, char *envp[])
 {
   test_copy_release_middle ();
   test_copy_release_concurrent ();
   test_copy_release_second_ref ();
+  test_anonymous_has_no_name ();
   test_cost ();
   test_copied_to_child ();
   test_shared_with_child ();
