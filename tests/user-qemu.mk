@@ -283,6 +283,7 @@ USER_TESTS := \
 	tests/test-quantum-rotation \
 	tests/test-oolports \
 	tests/test-vm-proxy-nested \
+	tests/test-msg-dead-right \
 	tests/test-task \
 	tests/test-vm-copy-overwrite \
 	tests/test-threads \
