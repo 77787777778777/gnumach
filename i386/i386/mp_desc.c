@@ -43,6 +43,7 @@
 #include <i386/locore.h>
 #include <i386/fpu.h>
 #include <i386/gdt.h>
+#include <i386/kvmclock.h>
 #include <i386at/idt.h>
 #include <i386at/int_init.h>
 #include <i386/cpu.h>
@@ -272,6 +273,7 @@ cpu_setup(int cpu)
     machine_slot[cpu].cpu_type = machine_slot[0].cpu_type;
 
     init_fpu();
+    kvmclock_init_ap();
     lapic_setup();
     lapic_enable();
     cpu_launch_first_thread(THREAD_NULL);

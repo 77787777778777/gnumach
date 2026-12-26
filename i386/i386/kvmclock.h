@@ -59,6 +59,7 @@ struct pvclock_vcpu_time_info {
 } __attribute__((__packed__));
 
 boolean_t kvmclock_init(void);
+void kvmclock_init_ap(void);
 uint64_t kvmclock_read_ns(void);
 
 #endif /* _I386_KVMCLOCK_H_ */
