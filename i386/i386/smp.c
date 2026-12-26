@@ -153,41 +153,47 @@ wait_for_ipi_completion(void)
     return TRUE;
 }
 
+/*
+ * This runs for each thread which wakes up on another processor, and in a
+ * virtual machine every access to the local APIC is an exit.  So there are only
+ * the three which it needs; if the target does not accept the interrupt the APIC
+ * tells it by itself, see lapic_error_interrupt.
+ */
 static boolean_t smp_send_ipi(unsigned logical_id, unsigned vector)
 {
     unsigned long flags;
-    int err;
-    boolean_t success = TRUE;
+    boolean_t idle;
 
     cpu_intr_save(&flags);
 
-    if (!wait_for_ipi_completion()) {
-        printf("Timed out waiting for a previous IPI delivery\n");
-        success = FALSE;
-        goto out;
-    }
+    /* The interrupt before this one may still be on its way. */
+    idle = wait_for_ipi_completion();
+    if (idle)
+        apic_send_ipi(NO_SHORTHAND, FIXED, LOGICAL, ASSERT, EDGE, vector, logical_id);
 
-    lapic->error_status.r = 0;
-    (void) lapic->error_status.r;
-
-    apic_send_ipi(NO_SHORTHAND, FIXED, LOGICAL, ASSERT, EDGE, vector, logical_id);
-
-    if (!wait_for_ipi_completion()) {
-        printf("Timed out waiting for IPI 0x%x delivery\n", vector);
-        success = FALSE;
-        goto out;
-    }
-
-    /* A completed ICR write does not prove that the target accepted the IPI. */
-    err = lapic->error_status.r;
-    if (err) {
-        printf("ESR error delivering IPI 0x%x: 0x%x\n", vector, err);
-        success = FALSE;
-    }
-
-out:
     cpu_intr_restore(flags);
-    return success;
+
+    if (!idle)
+        printf("Timed out waiting for a previous IPI delivery\n");
+    return idle;
+}
+
+/*
+ * The local APIC of this processor has found an error.
+ */
+void lapic_error_interrupt(void)
+{
+    uint32_t err;
+
+    /* The write makes the register show the errors since the last one. */
+    lapic->error_status.r = 0;
+    err = lapic->error_status.r;
+
+    /* Somebody waits in vain for what the interrupt was to cause. */
+    if (err & LAPIC_SEND_ERRORS)
+        panic("Interrupt to another processor not delivered: ESR 0x%x", err);
+
+    printf("Local APIC error on processor %d: ESR 0x%x\n", cpu_number(), err);
 }
 
 void smp_remote_ast(unsigned logical_id)

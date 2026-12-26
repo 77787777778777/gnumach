@@ -320,12 +320,8 @@ void apic_print_info(void)
 
 void apic_send_ipi(unsigned dest_shorthand, unsigned deliv_mode, unsigned dest_mode, unsigned level, unsigned trig_mode, unsigned vector, unsigned dest_id)
 {
-    IcrLReg icrl_values;
-    IcrHReg icrh_values;
-
-    /* Keep previous values and only overwrite known fields */
-    icrl_values.r = lapic->icr_low.r;
-    icrh_values.r = lapic->icr_high.r;
+    IcrLReg icrl_values = { .r = 0 };
+    IcrHReg icrh_values = { .r = 0 };
 
     icrl_values.destination_shorthand = dest_shorthand;
     icrl_values.delivery_mode = deliv_mode;
@@ -343,6 +339,11 @@ void
 lapic_enable(void)
 {
     lapic->spurious_vector.r |= LAPIC_ENABLE;
+#if NCPUS > 1
+    /* A disabled APIC keeps these masked.  So the start of the other
+     * processors, which looks at the errors itself, is not disturbed. */
+    lapic->lvt_error.r = CALL_APIC_ERROR;
+#endif
 }
 
 void

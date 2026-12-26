@@ -313,6 +313,8 @@ extern struct irqinfo irqinfo[];
 #define LAPIC_LEVEL_TRIGGERED          0x8000
 
 #define LAPIC_ENABLE                   0x100
+/* In the error status: checksum, accept, redirection, illegal vector */
+#define LAPIC_SEND_ERRORS              0x35
 #define LAPIC_FOCUS                    0x200
 #define LAPIC_ENABLE_DIRECTED_EOI      0x1000
 #define LAPIC_DISABLE                  0x10000
