@@ -284,6 +284,7 @@ USER_TESTS := \
 	tests/test-idle-wakeup \
 	tests/test-low-memory \
 	tests/test-intr-port-refs \
+	tests/test-intr-level \
 	tests/test-clock-rate \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
@@ -310,6 +311,12 @@ tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 # How soon the kernel uses which memory depends on how much there is.
 tests/test-low-memory: QEMU_OPTS += -m 256
+
+# The driver can acknowledge an interrupt on another processor than the one
+# which took it.  With the older version of the IOAPIC, which KVM has too, the
+# kernel changes the pin at the end of an interrupt.
+tests/test-intr-level.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-intr-level: QEMU_OPTS += -global ioapic.version=17
 
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
