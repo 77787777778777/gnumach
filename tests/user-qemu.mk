@@ -266,6 +266,7 @@ USER_TESTS := \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-pager-unreachable \
 	tests/test-vm-fault-suspend \
+	tests/test-vm-fault-wakeup \
 	tests/test-vm-proxy-dead \
 	tests/test-syscalls \
 	tests/test-wire-future \
@@ -324,6 +325,8 @@ tests/test-vm-wire-fails: TEST_TIME_LIMIT = 300
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+# In this one, two threads touch the same page at a time.
+tests/test-vm-fault-wakeup.iso: GNUMACH_ARGS += default_pset_cpus=2
 # These use up the memory.
 tests/test-vm-copy-unavailable: QEMU_OPTS += -m 512
 tests/test-vm-copy-zero: QEMU_OPTS += -m 512
