@@ -262,6 +262,7 @@ USER_TESTS := \
 	tests/test-msg-rcv-buffer \
 	tests/test-quantum-rotation \
 	tests/test-oolports \
+	tests/test-vm-copy-reuse \
 	tests/test-msg-dead-right \
 	tests/test-task \
 	tests/test-threads \
