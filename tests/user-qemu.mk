@@ -282,6 +282,7 @@ USER_TESTS := \
 	tests/test-threads \
 	tests/test-clock-processors \
 	tests/test-idle-wakeup \
+	tests/test-two-cpus \
 	tests/test-low-memory \
 	tests/test-intr-port-refs \
 	tests/test-device-intr \
