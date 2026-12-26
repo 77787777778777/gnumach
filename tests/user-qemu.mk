@@ -272,6 +272,7 @@ USER_TESTS := \
 	tests/test-idle-wakeup \
 	tests/test-intr-port-refs \
 	tests/test-clock-rate \
+	tests/test-intr-level \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
 	tests/test-pte-dirty \
@@ -293,6 +294,12 @@ tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# The driver can acknowledge an interrupt on another processor than the one
+# which took it.  With the older version of the IOAPIC, which KVM has too, the
+# kernel changes the pin at the end of an interrupt.
+tests/test-intr-level.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-intr-level: QEMU_OPTS += -global ioapic.version=17
 
 #
 # helpers for interactive test run and debug
