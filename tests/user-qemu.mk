@@ -289,6 +289,7 @@ USER_TESTS := \
 	tests/test-vm-copy-overwrite \
 	tests/test-task-list-race \
 	tests/test-threads \
+	tests/test-thread-times \
 	tests/test-idle-wakeup \
 	tests/test-low-memory \
 	tests/test-intr-port-refs \
