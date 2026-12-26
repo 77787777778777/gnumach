@@ -269,6 +269,7 @@ USER_TESTS := \
 	tests/test-oolports \
 	tests/test-msg-dead-right \
 	tests/test-task \
+	tests/test-task-list-race \
 	tests/test-threads \
 	tests/test-clock-processors \
 	tests/test-idle-wakeup \
@@ -296,11 +297,12 @@ tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 
-# In these, two threads use the same port at a time.
+# In these, two threads use the same port or the same tasks at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
+tests/test-task-list-race.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 #
 # helpers for interactive test run and debug
