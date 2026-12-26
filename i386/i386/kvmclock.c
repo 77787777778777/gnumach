@@ -24,6 +24,7 @@
 
 #include <kern/cpu_number.h>
 #include <kern/debug.h>
+#include <kern/lock.h>
 
 #include <i386/kvmclock.h>
 #include <i386/locore.h>
@@ -43,6 +44,33 @@ static volatile struct {
 } __attribute__((__aligned__(64))) kvmclock_pvti[NCPUS];
 
 static boolean_t kvmclock_used = FALSE;
+
+#if NCPUS > 1
+/* The flag by which this host says that the times of all processors agree,
+ * or 0 when it does not know that flag.  */
+static uint8_t kvmclock_stable_flag = 0;
+
+/* The last time that was read, by any processor.  */
+static uint64_t kvmclock_last;
+def_simple_lock_irq_data(static, kvmclock_last_lock)
+
+/*
+ * The times that the host gives two processors can differ by some
+ * microseconds.  Give nobody an earlier one than what another has got.
+ */
+static uint64_t
+kvmclock_not_before_last(uint64_t ns)
+{
+	spl_t	s = simple_lock_irq(&kvmclock_last_lock);
+
+	if (ns < kvmclock_last)
+		ns = kvmclock_last;
+	else
+		kvmclock_last = ns;
+	simple_unlock_irq(s, &kvmclock_last_lock);
+	return ns;
+}
+#endif
 
 /*
  * Scale a TSC delta by the host supplied fraction, the result is
@@ -76,6 +104,7 @@ kvmclock_read_ns(void)
 	volatile struct pvclock_vcpu_time_info *src
 		= &kvmclock_pvti[cpu_number()].info;
 	uint32_t	version;
+	uint8_t		flags __attribute__((unused));
 	uint64_t	delta, ns;
 
 	do {
@@ -85,9 +114,14 @@ kvmclock_read_ns(void)
 		ns = src->system_time
 		    + kvmclock_scale(delta, src->tsc_to_system_mul,
 				     src->tsc_shift);
+		flags = src->flags;
 		__sync_synchronize();
 	} while (version != src->version);
 
+#if NCPUS > 1
+	if (!(flags & kvmclock_stable_flag))
+		ns = kvmclock_not_before_last(ns);
+#endif
 	return ns;
 }
 
@@ -151,6 +185,11 @@ kvmclock_init(void)
 	cpuid(eax, ebx, ecx, edx);
 	if (!(eax & KVM_FEATURE_CLOCKSOURCE2))
 		return FALSE;
+
+#if NCPUS > 1
+	if (eax & KVM_FEATURE_CLOCKSOURCE_STABLE_BIT)
+		kvmclock_stable_flag = PVCLOCK_TSC_STABLE_BIT;
+#endif
 
 	kvmclock_used = kvmclock_register();
 	if (!kvmclock_used)
