@@ -21,6 +21,9 @@
  * it, also as seen from a processor which reads it while the one which keeps
  * it handles a clock interrupt.  Run with all processors in the default set.
  * Timeouts which expire at every tick make that interrupt longer.
+ *
+ * At the end one thread reads alone, so that the other processor may stop its
+ * tick between the timeouts.
  */
 
 #include <syscalls.h>
@@ -38,6 +41,7 @@
 #define READS 250000	/* of each clock by each reader */
 #define SLEEPERS 4
 #define READERS 2
+#define LONE_READERS 6	/* one after the other, on whichever processor */
 #define CLOCKS 2
 
 static const char *const names[CLOCKS] = { "the time since boot",
@@ -70,13 +74,14 @@ static void sleeper(void *arg)
 
 static void reader(void *arg)
 {
+  int most = (int)(long)arg;
   uint64_t last[CLOCKS], end;
 
   for (int c = 0; c < CLOCKS; c++)
     last[c] = read_clock(c);
   end = last[0] + SECONDS * 1000000ULL;
 
-  for (int n = 0; n < READS && last[0] < end; n++)
+  for (int n = 0; n < most && last[0] < end; n++)
     for (int c = 0; c < CLOCKS; c++)
       {
         uint64_t now = read_clock(c);
@@ -101,10 +106,17 @@ int main(int argc, char *argv[], int envc, char *envp[])
   for (i = 0; i < SLEEPERS; i++)
     test_thread_start(mach_task_self(), sleeper, NULL);
   for (i = 0; i < READERS; i++)
-    test_thread_start(mach_task_self(), reader, NULL);
-
+    test_thread_start(mach_task_self(), reader, (void *)(long)READS);
   while (readers_done < READERS)
     msleep(100);
+
+  for (i = 0; i < LONE_READERS; i++)
+    {
+      test_thread_start(mach_task_self(), reader,
+                        (void *)(long)(READS / LONE_READERS));
+      while (readers_done < READERS + i + 1)
+        msleep(100);
+    }
   done = 1;
 
   for (i = 0; i < CLOCKS; i++)
