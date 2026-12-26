@@ -346,6 +346,7 @@ USER_TESTS := \
 	tests/test-clock-jump \
 	tests/test-clock-order \
 	tests/test-timeout \
+	tests/test-timeout-fine \
 	tests/test-intr-orphan \
 	tests/test-intr-share \
 	tests/test-timeout-thread-end
