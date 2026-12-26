@@ -364,9 +364,16 @@ ipc_mqueue_send(
 			receiver->ith_state = MACH_MSG_SUCCESS;
 			receiver->ith_kmsg = kmsg;
 			receiver->ith_seqno = port->ip_seqno++;
-			imq_unlock(mqueue);
 
+			/*
+			 *	Wake it up before the queue is unlocked.
+			 *	A timeout or an abort can end its wait as
+			 *	well.  Without the lock it could then take
+			 *	the message, and wait again or be gone when
+			 *	we get to wake it up.
+			 */
 			thread_go(receiver);
+			imq_unlock(mqueue);
 			break;
 		}
 

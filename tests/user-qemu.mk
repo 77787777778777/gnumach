@@ -278,6 +278,7 @@ USER_TESTS := \
 	tests/test-oolports \
 	tests/test-msg-dead-right \
 	tests/test-msg-same-queue \
+	tests/test-receive-race \
 	tests/test-task \
 	tests/test-threads \
 	tests/test-clock-processors \
