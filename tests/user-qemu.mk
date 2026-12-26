@@ -288,6 +288,7 @@ USER_TESTS := \
 	tests/test-vm-wire-fails \
 	tests/test-clock-rate \
 	tests/test-thread-state \
+	tests/test-thread-run-time \
 	tests/test-thread-state-fp \
 	tests/test-exception-reply-port \
 	tests/test-pte-dirty \
