@@ -269,6 +269,7 @@ USER_TESTS := \
 	tests/test-vm-pager-create \
 	tests/test-vm-pager-dead \
 	tests/test-vm-pager-port-refs \
+	tests/test-vm-fault-suspend \
 	tests/test-vm-proxy-dead \
 	tests/test-write-protect \
 	tests/test-vm-partial-free \
