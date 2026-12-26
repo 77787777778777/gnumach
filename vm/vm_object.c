@@ -1555,6 +1555,11 @@ vm_object_t vm_object_copy_delayed(
 		 *	Make the old copy-object shadow the new one.
 		 *	It will receive no more pages from the original
 		 *	object.
+		 *
+		 *	Keep it locked until the new one has its own
+		 *	shadow.  A page fault which came from the old one
+		 *	before that would take the new one for the end of
+		 *	the chain, and fill the page with zeros.
 		 */
 
 		src_object->ref_count--;	/* remove ref. from old_copy */
@@ -1562,7 +1567,6 @@ vm_object_t vm_object_copy_delayed(
 		old_copy->shadow = new_copy;
 		assert(new_copy->ref_count > 0);
 		new_copy->ref_count++;
-		vm_object_unlock(old_copy);	/* done with old_copy */
 	}
 
 	/*
@@ -1572,6 +1576,8 @@ vm_object_t vm_object_copy_delayed(
 	new_copy->shadow = src_object;
 	new_copy->shadow_offset = 0;
 	new_copy->shadowed = TRUE;	/* caller must set needs_copy */
+	if (old_copy != VM_OBJECT_NULL)
+		vm_object_unlock(old_copy);	/* done with old_copy */
 	assert(src_object->ref_count > 0);
 	src_object->ref_count++;
 	src_object->copy = new_copy;
