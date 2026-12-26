@@ -271,6 +271,7 @@ USER_TESTS := \
 	tests/test-task \
 	tests/test-threads \
 	tests/test-clock-processors \
+	tests/test-two-cpus \
 	tests/test-idle-wakeup \
 	tests/test-intr-port-refs \
 	tests/test-clock-rate \
