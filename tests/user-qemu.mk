@@ -302,7 +302,8 @@ USER_TESTS := \
 	tests/test-clock-jump \
 	tests/test-clock-order \
 	tests/test-timeout \
-	tests/test-intr-orphan
+	tests/test-intr-orphan \
+	tests/test-intr-share
 
 # The keyboard and display driver.
 if !PLATFORM_xen
@@ -336,6 +337,7 @@ tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 # One network card, whose interrupt line the test raises itself.
 tests/test-intr-orphan: QEMU_OPTS += -nic none -device e1000e
+tests/test-intr-share: QEMU_OPTS += -nic none -device e1000e
 
 #
 # helpers for interactive test run and debug
