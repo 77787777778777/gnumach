@@ -292,13 +292,15 @@ USER_TESTS := \
 	tests/test-thread-wait-race \
 	tests/test-thread-abort-race \
 	tests/test-suspend-scan \
+	tests/test-timeout-processors \
 	tests/test-processor-sets \
 	tests/test-default-pset-cpus \
 	tests/test-default-pset-cpus-all \
 	tests/test-self-port \
 	tests/test-self-port-thread \
 	tests/test-clock-jump \
-	tests/test-clock-order
+	tests/test-clock-order \
+	tests/test-timeout
 
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 

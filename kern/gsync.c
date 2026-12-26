@@ -240,6 +240,23 @@ gsync_lock_waiter (struct gsync_waiter *w)
     }
 }
 
+/* The ticks a timed wait still has to sleep, zero or less when its time is
+ * over.  Where there is a finer clock, DUE is not zero and says when that is:
+ * until then there is a tick more to sleep. */
+static long
+gsync_ticks_left (unsigned long deadline, uint64_t due)
+{
+  /* Signed: a passed deadline reads exhausted, not huge.  The ticks which
+   * have passed while the tick is stopped count, too: set_timeout adds them,
+   * so a slice reckoned without them would last that much longer. */
+  long remaining = (long) (deadline - timeout_ticks_now ());
+
+  if (remaining <= 0 && due != 0 && !timeout_due (due))
+    remaining = 1;
+
+  return (remaining);
+}
+
 kern_return_t gsync_wait (task_t task, vm_offset_t addr,
   unsigned int lo, unsigned int hi, natural_t msec, int flags)
 {
@@ -261,8 +278,12 @@ kern_return_t gsync_wait (task_t task, vm_offset_t addr,
   const natural_t recheck_max_ticks =
     convert_ipc_timeout_to_ticks (1000);
   boolean_t timed = (flags & GSYNC_TIMED) != 0;
+  /* Where there is a clock finer than the tick, it says when the time
+     is over, and the ticks only when to look at it.  */
+  uint64_t due = timed ? timeout_deadline (msec) : 0;
   unsigned long deadline = timed
-    ? elapsed_ticks + convert_ipc_timeout_to_ticks (msec) + (msec != 0)
+    ? timeout_ticks_now () + convert_ipc_timeout_to_ticks (msec)
+      + (due == 0 && msec != 0)
     : 0;
   natural_t next_recheck_ticks = recheck_ticks;
 
@@ -373,8 +394,7 @@ again:
 
   if (timed)
     {
-      /* Signed: a passed deadline reads exhausted, not huge. */
-      long remaining = (long) (deadline - elapsed_ticks);
+      long remaining = gsync_ticks_left (deadline, due);
 
       if (remaining <= 0)
         {
@@ -425,7 +445,7 @@ again:
         {
           /* A requeue moved us to another address.  There is no value to
              check there, so go on waiting until woken or out of time. */
-          long remaining = timed ? (long) (deadline - elapsed_ticks) : 0;
+          long remaining = timed ? gsync_ticks_left (deadline, due) : 0;
           if (!timed || remaining > 0)
             {
               assert_wait ((event_t) &w, TRUE);
