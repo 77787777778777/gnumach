@@ -253,6 +253,7 @@ USER_TESTS := \
 	tests/test-gsync-timeout \
 	tests/test-mach_port \
 	tests/test-vm \
+	tests/test-vm-fault-wakeup \
 	tests/test-vm-pager-create \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-proxy-dead \
@@ -284,6 +285,9 @@ USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 tests/test-default-pset-cpus: QEMU_SMP = 4
 tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# In this one, two threads touch the same page at a time.
+tests/test-vm-fault-wakeup.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
