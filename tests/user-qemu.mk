@@ -263,6 +263,7 @@ USER_TESTS := \
 	tests/test-oolports \
 	tests/test-task \
 	tests/test-threads \
+	tests/test-com-output \
 	tests/test-idle-wakeup \
 	tests/test-intr-port-refs \
 	tests/test-thread-state \
@@ -286,6 +287,9 @@ tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# A second serial port to write to.
+tests/test-com-output: QEMU_OPTS += -serial null
 
 #
 # helpers for interactive test run and debug
