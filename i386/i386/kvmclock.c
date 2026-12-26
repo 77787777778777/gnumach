@@ -22,6 +22,9 @@
 
 #include <mach/boolean.h>
 
+#include <kern/cpu_number.h>
+#include <kern/debug.h>
+
 #include <i386/kvmclock.h>
 #include <i386/locore.h>
 #include <i386/msr.h>
@@ -30,11 +33,16 @@
 #include <i386/spl.h>
 #include <i386/vm_param.h>
 
-/* Cache line aligned so the host never shares the line with anything
- * else the kernel writes.  Volatile because the host writes it
+/* One for each processor: the host puts its time next to a reading of
+ * that processor's time stamp counter, and those of two processors can
+ * differ.  Cache line aligned so the host never shares the line with
+ * anything else the kernel writes.  Volatile because the host writes it
  * asynchronously to guest execution.  */
-static volatile struct pvclock_vcpu_time_info kvmclock_pvti
-	__attribute__((__aligned__(64)));
+static volatile struct {
+	struct pvclock_vcpu_time_info	info;
+} __attribute__((__aligned__(64))) kvmclock_pvti[NCPUS];
+
+static boolean_t kvmclock_used = FALSE;
 
 /*
  * Scale a TSC delta by the host supplied fraction, the result is
@@ -65,7 +73,8 @@ kvmclock_scale(uint64_t delta, uint32_t mul, int8_t shift)
 uint64_t
 kvmclock_read_ns(void)
 {
-	volatile struct pvclock_vcpu_time_info *src = &kvmclock_pvti;
+	volatile struct pvclock_vcpu_time_info *src
+		= &kvmclock_pvti[cpu_number()].info;
 	uint32_t	version;
 	uint64_t	delta, ns;
 
@@ -83,6 +92,31 @@ kvmclock_read_ns(void)
 }
 
 /*
+ * Register the time info struct of this processor with the host.  Returns
+ * FALSE when the host does not fill it.
+ */
+static boolean_t
+kvmclock_register(void)
+{
+	volatile struct pvclock_vcpu_time_info *info
+		= &kvmclock_pvti[cpu_number()].info;
+	int		i;
+
+	wrmsr(MSR_KVM_SYSTEM_TIME_NEW,
+	      (uint64_t) _kvtophys((vm_offset_t) info) | KVM_MSR_ENABLED);
+
+	/* The host fills the struct when it next enters the guest,
+	 * so make each poll an MSR read, the exit it causes hands the
+	 * host the entry it needs.  The host fills on the first exit
+	 * after the write above, so the loop is typically done after
+	 * one iteration, the bound only guards a host that never
+	 * fills, which falls back to the HPET read.  */
+	for (i = 0; i < 100000 && info->version == 0; i++)
+		(void) rdmsr(MSR_KVM_SYSTEM_TIME_NEW);
+	return info->version != 0;
+}
+
+/*
  * Detect the KVM hypervisor and its kvmclock feature, register the
  * time info struct with the host and take over the high precision
  * clock read.  Returns TRUE when the kvmclock was taken, FALSE
@@ -94,7 +128,6 @@ kvmclock_init(void)
 {
 	uint32_t	eax, ebx, ecx, edx;
 	spl_t		s;
-	int		i;
 
 	/* kvmclock reads the TSC, no TSC means no CPUID and no
 	 * kvmclock either.  */
@@ -119,22 +152,21 @@ kvmclock_init(void)
 	if (!(eax & KVM_FEATURE_CLOCKSOURCE2))
 		return FALSE;
 
-	wrmsr(MSR_KVM_SYSTEM_TIME_NEW,
-	      (uint64_t) _kvtophys((vm_offset_t) &kvmclock_pvti)
-	      | KVM_MSR_ENABLED);
-
-	/* The host fills the struct when it next enters the guest,
-	 * so make each poll an MSR read, the exit it causes hands the
-	 * host the entry it needs.  The host fills on the first exit
-	 * after the write above, so the loop is typically done after
-	 * one iteration, the bound only guards a host that never
-	 * fills, which falls back to the HPET read.  */
-	for (i = 0; i < 100000 && kvmclock_pvti.version == 0; i++)
-		(void) rdmsr(MSR_KVM_SYSTEM_TIME_NEW);
-	if (kvmclock_pvti.version == 0)
+	kvmclock_used = kvmclock_register();
+	if (!kvmclock_used)
 		return FALSE;
 
 	/* hpc_init publishes the read and rebases the per tick
 	 * reference, one place for every clock that can win.  */
 	return TRUE;
+}
+
+/*
+ * On the start of another processor, when the clock is in use already.
+ */
+void
+kvmclock_init_ap(void)
+{
+	if (kvmclock_used && !kvmclock_register())
+		panic("the host gives processor %d no time", cpu_number());
 }
