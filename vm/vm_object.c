@@ -1425,6 +1425,37 @@ static kern_return_t vm_object_copy_call(
 }
 
 /*
+ *	Routine:	vm_object_copy_unchanged [internal]
+ *
+ *	Description:
+ *		Whether a copy object still has nothing of its own, so
+ *		that another copy of the same object can use it.
+ *
+ *		A page fault puts a placeholder into the copy object while
+ *		it looks for the page further down.  That is no difference:
+ *		whoever wants to change the page in the original waits
+ *		until the placeholder is gone.
+ *
+ *	In/out conditions:
+ *		The copy object must be locked.
+ */
+static boolean_t vm_object_copy_unchanged(
+	vm_object_t	copy)
+{
+	vm_page_t	p;
+
+	if (copy->pager_created)
+		return FALSE;
+
+	queue_iterate(&copy->memq, p, vm_page_t, listq) {
+		if (!p->fictitious)
+			return FALSE;
+	}
+
+	return TRUE;
+}
+
+/*
  *	Routine:	vm_object_copy_delayed [internal]
  *
  *	Description:
@@ -1523,8 +1554,7 @@ vm_object_t vm_object_copy_delayed(
 		 *	been modified.
 		 */
 
-		if (old_copy->resident_page_count == 0 &&
-		    !old_copy->pager_created) {
+		if (vm_object_copy_unchanged(old_copy)) {
 			/*
 			 *	It has not been modified.
 			 *
