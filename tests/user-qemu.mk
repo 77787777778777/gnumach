@@ -268,6 +268,7 @@ USER_TESTS := \
 	tests/test-map-beside-compute \
 	tests/test-vm-pager-create \
 	tests/test-vm-pager-dead \
+	tests/test-vm-page-flags \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-fault-suspend \
 	tests/test-vm-proxy-dead \
@@ -342,7 +343,11 @@ tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
 # How soon the kernel uses which memory depends on how much there is.
 tests/test-low-memory: QEMU_OPTS += -m 256
 
-# In these, two threads use the same port at a time.
+# With much more memory an i686 kernel has another segment, and the pageout
+# daemon can rest as soon as it has moved pages from there.
+tests/test-vm-page-flags: QEMU_OPTS += -m 512
+
+# In these, two threads use the same port or the same pages at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-task-list-race.iso: GNUMACH_ARGS += default_pset_cpus=2
@@ -352,6 +357,7 @@ tests/test-intr-orphan: QEMU_OPTS += -nic none -device e1000e
 tests/test-intr-share: QEMU_OPTS += -nic none -device e1000e
 # Here one thread copies while another changes the map.
 tests/test-vm-copy-overwrite.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-page-flags.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 #
 # helpers for interactive test run and debug
