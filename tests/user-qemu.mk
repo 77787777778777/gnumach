@@ -281,6 +281,7 @@ USER_TESTS := \
 	tests/test-uninterruptible-aging \
 	tests/test-thread-abort-race \
 	tests/test-processor-sets \
+	tests/test-ageing \
 	tests/test-default-pset-cpus \
 	tests/test-default-pset-cpus-all
 
