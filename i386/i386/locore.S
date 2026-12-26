@@ -768,6 +768,7 @@ INTERRUPT(CALL_IO_PERM_UPDATE)
 INTERRUPT(CALL_APIC_ERROR)
 #endif
 #ifdef APIC
+INTERRUPT(CALL_TIMEOUT_CHECK)
 /* Spurious interrupt, set irq number to vect number */
 INTERRUPT(255)
 #endif

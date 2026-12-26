@@ -479,6 +479,7 @@ again:
   const union gsync_key key = w.key;
 
   natural_t sub_ticks = timed ? recheck_ticks : next_recheck_ticks;
+  uint64_t slice_due = 0;
 
   if (timed)
     {
@@ -501,8 +502,12 @@ again:
           ret = KERN_TIMEDOUT;
           goto out;
         }
-      if ((unsigned long) remaining < sub_ticks)
-        sub_ticks = (natural_t) remaining;
+      if ((unsigned long) remaining <= sub_ticks)
+        {
+          /* The last slice ends with the wait, and not with a tick.  */
+          sub_ticks = (natural_t) remaining;
+          slice_due = due;
+        }
     }
   /* Sleep on an event only this waiter has, so that a waker can reach
      us while we wait for it and at no other time.  Once the wait is
@@ -510,7 +515,7 @@ again:
   assert_wait ((event_t) &w, TRUE);
   /* set_timeout adds +1 per arm; arm a tick short so slices
      sum to the budget/deadline (sub_ticks >= 1 here). */
-  thread_set_timeout (sub_ticks - 1);
+  thread_set_timeout_until (sub_ticks - 1, slice_due);
 
   kmutex_unlock (&hbp->lock);
 
@@ -546,11 +551,14 @@ again:
              tick more: after the tick was stopped, elapsed_ticks can count
              one that began before the wait. */
           long remaining = timed ? (long) (deadline + 1 - elapsed_ticks) : 0;
+          /* With the finer clock only that says whether the time is over. */
+          if (due != 0)
+            remaining = timeout_due (due) ? 0 : MAX (remaining, 1);
           if (!timed || remaining > 0)
             {
               assert_wait ((event_t) &w, TRUE);
               if (timed)
-                thread_set_timeout (remaining - 1);
+                thread_set_timeout_until (remaining - 1, due);
               kmutex_unlock (&hbp->lock);
               continue;
             }

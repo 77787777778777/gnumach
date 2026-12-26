@@ -43,6 +43,9 @@ int pic_mode = ACPI_PICMODE_APIC;
 uint32_t lapic_timer_val = 0;
 uint32_t calibrated_ticks = 0;
 
+/* Counts of the local timer in a nanosecond, times 2^32 */
+static uint64_t lapic_timer_rate;
+
 spl_t curr_ipl[NCPUS] = {0};
 int spl_init = 0;
 
@@ -238,6 +241,8 @@ static uint32_t
 timer_measure_10x_apic_hz(void)
 {
     uint32_t start = 0xffffffff;
+    uint32_t count;
+    uint64_t ns = 0;
 
     printf("timer calibration...");
 
@@ -246,16 +251,42 @@ timer_measure_10x_apic_hz(void)
 
     /* Set APIC timer */
     lapic->init_count.r = start;
+    if (hpclock_read_ns != NULL)
+        ns = hpclock_read_ns();
 
     /* Delay for 10 ticks (10 * 1/hz seconds) */
     wait_for_ticks(10);
 
+    /* Look before anything else is done, the timer goes on */
+    count = start - lapic->cur_count.r;
+    if (hpclock_read_ns != NULL)
+        ns = hpclock_read_ns() - ns;
+
     /* Stop APIC timer */
     lapic->lvt_timer.r |= LAPIC_DISABLE;
+    lapic->init_count.r = 0;
 
     printf(" done\n");
 
-    return start - lapic->cur_count.r;
+    /* A tick may be late, so where there is a clock it says how long they were */
+    if (ns != 0)
+        lapic_timer_rate = ((uint64_t) count << 32) / ns;
+
+    return count;
+}
+
+/*
+ * Interrupt this processor once, in NS nanoseconds.  The first processor
+ * takes its tick from the PIT, so its local timer is free for this.
+ */
+static void
+lapic_timer_oneshot(uint64_t ns)
+{
+    /* Coming too early does no harm */
+    if (ns > LAPIC_TIMER_ONESHOT_MAX_NS)
+        ns = LAPIC_TIMER_ONESHOT_MAX_NS;
+
+    lapic->init_count.r = ((ns * lapic_timer_rate) >> 32) + 1;
 }
 
 void
@@ -274,6 +305,11 @@ calibrate_lapic_timer(void)
         spl0();
         calibrated_ticks = timer_measure_10x_apic_hz() / 10;
         splx(s);
+
+        if (lapic_timer_rate != 0) {
+            lapic->lvt_timer.r = CALL_TIMEOUT_CHECK;
+            fine_timer_arm = lapic_timer_oneshot;
+        }
     }
 }
 

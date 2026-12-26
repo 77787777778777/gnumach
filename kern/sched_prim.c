@@ -216,13 +216,27 @@ static void thread_timeout(
 void thread_set_timeout(
 	int	t)	/* timeout interval in ticks */
 {
+	thread_set_timeout_until(t, 0);
+}
+
+/*
+ *	thread_set_timeout_until:
+ *
+ *	As thread_set_timeout, but the time to wait is over at DEADLINE,
+ *	which comes from timeout_deadline.
+ */
+
+void thread_set_timeout_until(
+	int		t,
+	uint64_t	deadline)
+{
 	thread_t	thread = current_thread();
 	spl_t 		s;
 
 	s = splsched();
 	thread_lock(thread);
 	if ((thread->state & TH_WAIT) != 0) {
-		set_timeout(&thread->timer, t);
+		set_timeout_until(&thread->timer, t, deadline);
 	}
 	thread_unlock(thread);
 	splx(s);

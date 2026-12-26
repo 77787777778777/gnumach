@@ -69,6 +69,10 @@ int_fill(struct real_gate *myidt)
 	i++;
 #endif
 #ifdef APIC
+	fill_idt_gate(myidt, CALL_TIMEOUT_CHECK,
+			      int_entry_table[i], KERNEL_CS,
+			      ACC_PL_K|ACC_INTR_GATE, 0);
+	i++;
 	fill_idt_gate(myidt, IOAPIC_SPURIOUS_BASE,
 			      int_entry_table[i], KERNEL_CS,
 			      ACC_PL_K|ACC_INTR_GATE, 0);

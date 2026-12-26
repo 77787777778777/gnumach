@@ -214,6 +214,12 @@ void smp_io_perm_update(unsigned logical_id)
         panic("Failed to deliver I/O permission update IPI");
 }
 
+void smp_timeout_check(unsigned logical_id)
+{
+    /* If this fails the timeout ends with the next tick. */
+    (void) smp_send_ipi(logical_id, CALL_TIMEOUT_CHECK);
+}
+
 static boolean_t
 wait_for_ipi(void)
 {

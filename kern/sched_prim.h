@@ -89,6 +89,9 @@ extern void	thread_run(
 	thread_t	new_thread);
 extern void	thread_set_timeout(
 	int		t);
+extern void	thread_set_timeout_until(
+	int		t,
+	uint64_t	deadline);
 extern void	thread_setrun(
 	thread_t	thread,
 	boolean_t	may_preempt);

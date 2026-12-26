@@ -169,8 +169,10 @@ kern_return_t	host_info(
 
 		sched_info = (host_sched_info_t) info;
 
-		sched_info->min_timeout = tick / 1000;
-				/* convert microseconds to milliseconds */
+		/* In milliseconds.  With a fine_timer_arm a timeout does not
+		   end with a tick.  */
+		sched_info->min_timeout =
+			fine_timer_arm != NULL ? 1 : tick / 1000;
 		sched_info->min_quantum = min_quantum * tick / 1000;
 				/* convert ticks to milliseconds */
 

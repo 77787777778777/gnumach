@@ -324,6 +324,7 @@ extern struct irqinfo irqinfo[];
 #define LAPIC_TIMER_DIVIDE_8           2
 #define LAPIC_TIMER_DIVIDE_16          3
 #define LAPIC_TIMER_BASEDIV            0x100000
+#define LAPIC_TIMER_ONESHOT_MAX_NS     100000000
 
 #define NINTR                          64 /* Max 32 GSIs on each of two IOAPICs */
 #define IOAPIC_FIXED                   0

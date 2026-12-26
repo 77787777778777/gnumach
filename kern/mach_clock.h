@@ -71,6 +71,11 @@ extern uint64_t		(*hpclock_read_ns)(void);
 
 typedef void timer_func_t(void *);
 
+/* Interrupt the master processor once, in NS nanoseconds, with
+   run_fine_timeouts.  Called on the master processor.  NULL if there is no
+   timer which can do so between two ticks.  */
+extern void		(*fine_timer_arm)(uint64_t ns);
+
 /* Time-out element.  */
 struct timeout {
 	queue_chain_t   chain;          /* chain of timeouts, we do not sort by expiry to save time */
@@ -89,6 +94,8 @@ typedef	struct timeout	*timeout_t;
 #define	TIMEOUT_ALLOC	0x1		/* timeout allocated from pool */
 #define	TIMEOUT_ACTIVE	0x2		/* timeout active */
 #define	TIMEOUT_PENDING	0x4		/* timeout waiting for expiry */
+#define	TIMEOUT_FINE	0x8		/* in the list of fine timeouts and
+					   not in the wheel */
 
 extern void clock_interrupt(
    int usec,
@@ -105,11 +112,21 @@ extern void set_timeout(
 extern boolean_t reset_timeout(timeout_t t);
 extern void drain_timeout(timeout_t t);
 
-/* Timeouts which are given in milliseconds: they expire at the first
-   tick at or after their time.  */
+/* Timeouts which are given in milliseconds, or as the time at which they
+   end: they expire then if there is a fine_timer_arm, otherwise at the
+   first tick at or after it.  */
 extern void set_timeout_msec (timeout_t t, uint32_t msec);
+extern void set_timeout_until (timeout_t t, unsigned int interval,
+			       uint64_t deadline);
 extern uint64_t timeout_deadline (uint32_t msec);
 extern boolean_t timeout_due (uint64_t deadline);
+
+/* The interrupt which fine_timer_arm asks for, and the way to cause it from
+   another processor.  */
+extern void run_fine_timeouts (void);
+#if	NCPUS > 1
+extern void cause_timeout_check (void);
+#endif	/* NCPUS > 1 */
 
 #define	set_timeout_setup(t,fcn,param,interval)		\
 	((t)->fcn = (fcn),				\

@@ -66,6 +66,10 @@ ENTRY(interrupt)
 	cmpl	$CALL_APIC_ERROR,%ecx	/* did the local APIC find an error? */
 	je	_call_apic_error
 #endif
+#ifdef APIC
+	cmpl	$CALL_TIMEOUT_CHECK,%ecx	/* was this for a timeout between two ticks? */
+	je	_call_timeout_check
+#endif
 
 	movb	EXT(irqinfo)(,%ecx,2),%al	/* look up irq_info[irq].trigger */
 	testb	$1,%al			/* was this a level triggered interrupt? */
@@ -167,6 +171,13 @@ _call_io_perm_update:
 _call_apic_error:
 	call	EXT(lapic_eoi)		/* lapic EOI */
 	call	EXT(lapic_error_interrupt)
+	jmp	_completed
+
+#endif
+#ifdef APIC
+_call_timeout_check:
+	call	EXT(lapic_eoi)		/* lapic EOI */
+	call	EXT(run_fine_timeouts)
 	jmp	_completed
 
 #endif
