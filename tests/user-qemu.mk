@@ -235,6 +235,9 @@ TEST_TIME_LIMIT = 120
 # Many rounds on every processor take long without KVM, longer on a busy host.
 tests/test-pte-dirty: TEST_TIME_LIMIT = 400
 
+# In this one, tasks end while another thread lists them.
+tests/test-task-list-race.iso: GNUMACH_ARGS += default_pset_cpus=2
+
 tests/test-%: tests/test-%.iso $(srcdir)/tests/run-qemu.sh.template
 	< $(srcdir)/tests/run-qemu.sh.template			\
 		sed -e "s|TESTNAME|$(subst tests/test-,,$@)|g"	\
@@ -279,6 +282,7 @@ USER_TESTS := \
 	tests/test-msg-dead-right \
 	tests/test-msg-same-queue \
 	tests/test-task \
+	tests/test-task-list-race \
 	tests/test-threads \
 	tests/test-clock-processors \
 	tests/test-idle-wakeup \
