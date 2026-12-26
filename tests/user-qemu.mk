@@ -201,6 +201,11 @@ QEMU_SMP = 2
 QEMU_OPTS += -smp $(QEMU_SMP)
 endif
 
+# With much more memory an i686 kernel has another segment, and the pageout
+# daemon can rest as soon as it has moved pages from there.
+tests/test-vm-page-flags: QEMU_OPTS += -m 512
+tests/test-vm-page-flags.iso: GNUMACH_ARGS += default_pset_cpus=2
+
 if PLATFORM_xen
 tests/test-%.iso: tests/module-% $(GNUMACH) $(srcdir)/tests/grub.cfg.xen.template
 	rm -rf $(builddir)/tests/isofiles-$*
@@ -291,6 +296,7 @@ USER_TESTS := \
 	tests/test-thread-state-fp \
 	tests/test-exception-reply-port \
 	tests/test-pte-dirty \
+	tests/test-vm-page-flags \
 	tests/test-thread-self-state-fp \
 	tests/test-thread-wait-race \
 	tests/test-uninterruptible-aging \
