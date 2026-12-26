@@ -256,6 +256,7 @@ USER_TESTS := \
 	tests/test-hello \
 	tests/test-mach_host \
 	tests/test-gsync \
+	tests/test-gsync-timeout \
 	tests/test-mach_port \
 	tests/test-vm-map-race \
 	tests/test-vm \
