@@ -267,6 +267,7 @@ USER_TESTS := \
 	tests/test-vm \
 	tests/test-map-beside-compute \
 	tests/test-vm-pager-create \
+	tests/test-vm-pager-dead \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-proxy-dead \
 	tests/test-write-protect \
