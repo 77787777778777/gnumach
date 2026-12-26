@@ -368,7 +368,7 @@ io_return_t comopen(
 		comparam(unit);
 	addr = (uintptr_t)tp->t_addr;
 
-	s = spltty();
+	s = simple_lock_irq(&tp->t_lock);
 	if (!comcarrier[unit])	/* not originating */
 		tp->t_state |= TS_CARR_ON;
 	else {
@@ -379,7 +379,7 @@ io_return_t comopen(
 			tp->t_state &= ~TS_CARR_ON;
 		fix_modem_state(unit, modem_stat);
 	} 
-	splx(s);
+	simple_unlock_irq(s, &tp->t_lock);
 
 	result = char_open(dev, tp, flag, ior);
 
@@ -388,13 +388,13 @@ io_return_t comopen(
 		comtimer(NULL);
 	}
 
-	s = spltty();
+	s = simple_lock_irq(&tp->t_lock);
 	while(!(inb(INTR_ID(addr))&1)) { /* while pending interrupts */
 		(void) inb(LINE_STAT (addr)); /* reset overrun error  */
 		(void) inb(TXRX      (addr)); /* reset data-ready	    */
 		(void) inb(MODEM_STAT(addr)); /* reset modem status   */
 	}
-	splx(s);
+	simple_unlock_irq(s, &tp->t_lock);
 	return result;
 }
 
@@ -402,7 +402,9 @@ void comclose(dev_t dev, int flag)
 {
 	struct tty	*tp = &com_tty[minor(dev)];
 	u_short		addr = (uintptr_t)tp->t_addr;
+	spl_t		s;
 
+	s = simple_lock_irq(&tp->t_lock);
 	ttyclose(tp);
 	if (tp->t_state&TS_HUPCLS || (tp->t_state&TS_ISOPEN)==0) { 
 		outb(INTR_ENAB(addr), 0);
@@ -412,6 +414,7 @@ void comclose(dev_t dev, int flag)
 		if (comfifo[minor(dev)] != 0)
 			outb(INTR_ID(addr), 0x00); /* Disable fifos */
 	}
+	simple_unlock_irq(s, &tp->t_lock);
 	return;
 }
 
@@ -464,16 +467,23 @@ comsetstat(
 	io_return_t	result = D_SUCCESS;
 	int 		unit = minor(dev);
 	struct tty	*tp = &com_tty[unit];
+	spl_t		s;
 
 	switch (flavor) {
 	case TTY_SET_BREAK:
+		s = simple_lock_irq(&tp->t_lock);
 		commctl(tp, TM_BRK, DMBIS);
+		simple_unlock_irq(s, &tp->t_lock);
 		break;
 	case TTY_CLEAR_BREAK:
+		s = simple_lock_irq(&tp->t_lock);
 		commctl(tp, TM_BRK, DMBIC);
+		simple_unlock_irq(s, &tp->t_lock);
 		break;
 	case TTY_MODEM:
+		s = simple_lock_irq(&tp->t_lock);
 		commctl(tp, *data, DMSET);
+		simple_unlock_irq(s, &tp->t_lock);
 		break;
 	default:
 		result = tty_set_status(&com_tty[unit], flavor, data, count);
@@ -492,7 +502,10 @@ comintr(int unit)
 	static char 		comoverrun = 0;
 	char			c, line, intr_id;
 	int			line_stat;
+	spl_t			s;
 
+	/* Another processor may be starting output just now.  */
+	s = simple_lock_irq(&tp->t_lock);
 	while (! ((intr_id=(inb(INTR_ID(addr))&MASKi)) & 1))
 	    switch (intr_id) { 
 		case MODi: 
@@ -557,6 +570,7 @@ comintr(int unit)
 			}
 			break;
 		}
+	simple_unlock_irq(s, &tp->t_lock);
 }
 
 static void
@@ -564,14 +578,14 @@ comparam(int unit)
 {
 	struct tty	*tp = &com_tty[unit];
 	u_short		addr = (uintptr_t)tp->t_addr;
-	spl_t		s = spltty();
+	spl_t		s = simple_lock_irq(&tp->t_lock);
 	int		mode;
 
         if (tp->t_ispeed == B0) {
 		tp->t_state |= TS_HUPCLS;
 		outb(MODEM_CTL(addr), iOUT2);
 		commodem[unit] = 0;
-		splx(s);
+		simple_unlock_irq(s, &tp->t_lock);
 		return;
 	}
 
@@ -603,11 +617,12 @@ comparam(int unit)
 		outb(FIFO_CTL(addr), iFIFOENA|iFIFO14CH);
 	outb(MODEM_CTL(addr), iDTR|iRTS|iOUT2);
 	commodem[unit] |= (TM_DTR|TM_RTS);
-        splx(s);
+	simple_unlock_irq(s, &tp->t_lock);
 }
 
 int comst_1, comst_2, comst_3, comst_4, comst_5 = 14;
 
+/* Called with the terminal locked.  */
 void
 comstart(struct tty *tp)
 {
@@ -666,24 +681,22 @@ int comtimer_interval = 5;
 void
 comtimer(void * param)
 {
-	spl_t	s = spltty();
 	struct tty *tp = com_tty;
 	int i, nch;
 
 	for (i = 0; i < NCOM; i++, tp++) {
-		if ((tp->t_state & TS_ISOPEN) == 0)
-			continue;
-		if (!tp->t_outq.c_cc)
-			continue;
-		if (++comtimer_state[i] < 2)
-			continue;
-		/* Its stuck */
-printf("Tty %p was stuck\n", tp);
-		nch = getc(&tp->t_outq);
-		outb(TXRX((uintptr_t)tp->t_addr), nch);
+		spl_t	s = simple_lock_irq(&tp->t_lock);
+
+		if ((tp->t_state & TS_ISOPEN) && tp->t_outq.c_cc
+		    && ++comtimer_state[i] >= 2) {
+			/* Its stuck */
+			printf("Tty %p was stuck\n", tp);
+			nch = getc(&tp->t_outq);
+			outb(TXRX((uintptr_t)tp->t_addr), nch);
+		}
+		simple_unlock_irq(s, &tp->t_lock);
 	}
 
-	splx(s);
 	timeout(comtimer, 0, comtimer_interval*hz);
 }
 
