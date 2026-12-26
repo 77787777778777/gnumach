@@ -253,6 +253,7 @@ USER_TESTS := \
 	tests/test-mach_port \
 	tests/test-vm \
 	tests/test-vm-pager-create \
+	tests/test-vm-pager-dead \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-proxy-dead \
 	tests/test-syscalls \
@@ -286,6 +287,9 @@ tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# This uses up all memory, which takes long where the processor is emulated.
+tests/test-vm-pager-dead: QEMU_OPTS += -m 512
 
 #
 # helpers for interactive test run and debug
