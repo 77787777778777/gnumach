@@ -314,6 +314,7 @@ USER_TESTS := \
 	tests/test-vm-copy-shadow \
 	tests/test-thread-self-state-fp \
 	tests/test-thread-wait-race \
+	tests/test-uninterruptible-aging \
 	tests/test-thread-abort-race \
 	tests/test-suspend-scan \
 	tests/test-timeout-processors \
