@@ -282,6 +282,7 @@ USER_TESTS := \
 	tests/test-gsync-requeue \
 	tests/test-receive-race \
 	tests/test-vm-proxy \
+	tests/test-vm-free-balance \
 	tests/test-msg-rcv-buffer \
 	tests/test-quantum-rotation \
 	tests/test-thread-run-time \
@@ -366,6 +367,7 @@ tests/test-vm-fault-wakeup.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-free-balance.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-task-list-race.iso: GNUMACH_ARGS += default_pset_cpus=2
 
