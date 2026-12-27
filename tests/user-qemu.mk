@@ -267,6 +267,8 @@ USER_TESTS := \
 	tests/test-urefs \
 	tests/test-vm \
 	tests/test-vm-fault-wakeup \
+	tests/test-map-beside-compute \
+	tests/test-map-beside-idle \
 	tests/test-vm-pager-create \
 	tests/test-vm-pager-dead \
 	tests/test-vm-page-flags \
@@ -344,6 +346,8 @@ DEBUGGER_TESTS_CLEAN = $(subst tests/,clean-,$(DEBUGGER_TESTS))
 # In this one, copies are made while other threads read the previous ones.
 tests/test-vm-copy-shadow: QEMU_SMP = 4
 tests/test-vm-copy-shadow.iso: GNUMACH_ARGS += default_pset_cpus=4
+# Two processors change mappings, the others go in and out of the idle loop.
+tests/test-map-beside-idle: QEMU_SMP = 4
 
 # The same checks with two of four processors in the default set, and with
 # more processors asked for than there are.
