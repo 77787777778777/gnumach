@@ -37,6 +37,9 @@
 /* The new kvmclock MSR pair, selected by this feature bit. */
 #define KVM_FEATURE_CLOCKSOURCE2	(1 << 3)
 
+/* The host sets PVCLOCK_TSC_STABLE_BIT below when it holds.  */
+#define KVM_FEATURE_CLOCKSOURCE_STABLE_BIT	(1 << 24)
+
 /* Low bit of a KVM PV MSR value: register the address that
 	* follows in the same write. Shared by kvmclock, PV EOI, and
 	* the other MSR_KVM_*_NEW registrations. */
@@ -58,7 +61,11 @@ struct pvclock_vcpu_time_info {
 	uint8_t		pad[2];
 } __attribute__((__packed__));
 
+/* In flags: the times of all processors agree.  */
+#define PVCLOCK_TSC_STABLE_BIT	(1 << 0)
+
 boolean_t kvmclock_init(void);
+void kvmclock_init_ap(void);
 uint64_t kvmclock_read_ns(void);
 
 #endif /* _I386_KVMCLOCK_H_ */

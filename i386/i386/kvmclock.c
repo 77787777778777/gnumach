@@ -22,6 +22,10 @@
 
 #include <mach/boolean.h>
 
+#include <kern/cpu_number.h>
+#include <kern/debug.h>
+#include <kern/lock.h>
+
 #include <i386/kvmclock.h>
 #include <i386/locore.h>
 #include <i386/msr.h>
@@ -30,11 +34,43 @@
 #include <i386/spl.h>
 #include <i386/vm_param.h>
 
-/* Cache line aligned so the host never shares the line with anything
- * else the kernel writes.  Volatile because the host writes it
+/* One for each processor: the host puts its time next to a reading of
+ * that processor's time stamp counter, and those of two processors can
+ * differ.  Cache line aligned so the host never shares the line with
+ * anything else the kernel writes.  Volatile because the host writes it
  * asynchronously to guest execution.  */
-static volatile struct pvclock_vcpu_time_info kvmclock_pvti
-	__attribute__((__aligned__(64)));
+static volatile struct {
+	struct pvclock_vcpu_time_info	info;
+} __attribute__((__aligned__(64))) kvmclock_pvti[NCPUS];
+
+static boolean_t kvmclock_used = FALSE;
+
+#if NCPUS > 1
+/* The flag by which this host says that the times of all processors agree,
+ * or 0 when it does not know that flag.  */
+static uint8_t kvmclock_stable_flag = 0;
+
+/* The last time that was read, by any processor.  */
+static uint64_t kvmclock_last;
+def_simple_lock_irq_data(static, kvmclock_last_lock)
+
+/*
+ * The times that the host gives two processors can differ by some
+ * microseconds.  Give nobody an earlier one than what another has got.
+ */
+static uint64_t
+kvmclock_not_before_last(uint64_t ns)
+{
+	spl_t	s = simple_lock_irq(&kvmclock_last_lock);
+
+	if (ns < kvmclock_last)
+		ns = kvmclock_last;
+	else
+		kvmclock_last = ns;
+	simple_unlock_irq(s, &kvmclock_last_lock);
+	return ns;
+}
+#endif
 
 /*
  * Scale a TSC delta by the host supplied fraction, the result is
@@ -65,8 +101,10 @@ kvmclock_scale(uint64_t delta, uint32_t mul, int8_t shift)
 uint64_t
 kvmclock_read_ns(void)
 {
-	volatile struct pvclock_vcpu_time_info *src = &kvmclock_pvti;
+	volatile struct pvclock_vcpu_time_info *src
+		= &kvmclock_pvti[cpu_number()].info;
 	uint32_t	version;
+	uint8_t		flags __attribute__((unused));
 	uint64_t	delta, ns;
 
 	do {
@@ -76,10 +114,40 @@ kvmclock_read_ns(void)
 		ns = src->system_time
 		    + kvmclock_scale(delta, src->tsc_to_system_mul,
 				     src->tsc_shift);
+		flags = src->flags;
 		__sync_synchronize();
 	} while (version != src->version);
 
+#if NCPUS > 1
+	if (!(flags & kvmclock_stable_flag))
+		ns = kvmclock_not_before_last(ns);
+#endif
 	return ns;
+}
+
+/*
+ * Register the time info struct of this processor with the host.  Returns
+ * FALSE when the host does not fill it.
+ */
+static boolean_t
+kvmclock_register(void)
+{
+	volatile struct pvclock_vcpu_time_info *info
+		= &kvmclock_pvti[cpu_number()].info;
+	int		i;
+
+	wrmsr(MSR_KVM_SYSTEM_TIME_NEW,
+	      (uint64_t) _kvtophys((vm_offset_t) info) | KVM_MSR_ENABLED);
+
+	/* The host fills the struct when it next enters the guest,
+	 * so make each poll an MSR read, the exit it causes hands the
+	 * host the entry it needs.  The host fills on the first exit
+	 * after the write above, so the loop is typically done after
+	 * one iteration, the bound only guards a host that never
+	 * fills, which falls back to the HPET read.  */
+	for (i = 0; i < 100000 && info->version == 0; i++)
+		(void) rdmsr(MSR_KVM_SYSTEM_TIME_NEW);
+	return info->version != 0;
 }
 
 /*
@@ -94,7 +162,6 @@ kvmclock_init(void)
 {
 	uint32_t	eax, ebx, ecx, edx;
 	spl_t		s;
-	int		i;
 
 	/* kvmclock reads the TSC, no TSC means no CPUID and no
 	 * kvmclock either.  */
@@ -119,22 +186,26 @@ kvmclock_init(void)
 	if (!(eax & KVM_FEATURE_CLOCKSOURCE2))
 		return FALSE;
 
-	wrmsr(MSR_KVM_SYSTEM_TIME_NEW,
-	      (uint64_t) _kvtophys((vm_offset_t) &kvmclock_pvti)
-	      | KVM_MSR_ENABLED);
+#if NCPUS > 1
+	if (eax & KVM_FEATURE_CLOCKSOURCE_STABLE_BIT)
+		kvmclock_stable_flag = PVCLOCK_TSC_STABLE_BIT;
+#endif
 
-	/* The host fills the struct when it next enters the guest,
-	 * so make each poll an MSR read, the exit it causes hands the
-	 * host the entry it needs.  The host fills on the first exit
-	 * after the write above, so the loop is typically done after
-	 * one iteration, the bound only guards a host that never
-	 * fills, which falls back to the HPET read.  */
-	for (i = 0; i < 100000 && kvmclock_pvti.version == 0; i++)
-		(void) rdmsr(MSR_KVM_SYSTEM_TIME_NEW);
-	if (kvmclock_pvti.version == 0)
+	kvmclock_used = kvmclock_register();
+	if (!kvmclock_used)
 		return FALSE;
 
 	/* hpc_init publishes the read and rebases the per tick
 	 * reference, one place for every clock that can win.  */
 	return TRUE;
+}
+
+/*
+ * On the start of another processor, when the clock is in use already.
+ */
+void
+kvmclock_init_ap(void)
+{
+	if (kvmclock_used && !kvmclock_register())
+		panic("the host gives processor %d no time", cpu_number());
 }
