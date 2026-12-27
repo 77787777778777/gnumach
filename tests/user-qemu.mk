@@ -268,6 +268,7 @@ USER_TESTS := \
 	tests/test-map-beside-compute \
 	tests/test-map-beside-idle \
 	tests/test-vm-pager-create \
+	tests/test-vm-pager-dead \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-fault-suspend \
 	tests/test-vm-proxy-dead \
