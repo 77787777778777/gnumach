@@ -293,6 +293,7 @@ USER_TESTS := \
 	tests/test-clock-processors \
 	tests/test-thread-times \
 	tests/test-two-cpus \
+	tests/test-com-output \
 	tests/test-idle-wakeup \
 	tests/test-low-memory \
 	tests/test-intr-port-refs \
@@ -369,6 +370,9 @@ tests/test-vm-page-flags.iso: GNUMACH_ARGS += default_pset_cpus=2
 # kernel changes the pin at the end of an interrupt.
 tests/test-intr-level.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-level: QEMU_OPTS += -global ioapic.version=17
+
+# A second serial port to write to.
+tests/test-com-output: QEMU_OPTS += -serial null
 
 #
 # helpers for interactive test run and debug
