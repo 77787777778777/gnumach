@@ -261,6 +261,7 @@ USER_TESTS := \
 	tests/test-vm-fault-suspend \
 	tests/test-vm-proxy-dead \
 	tests/test-syscalls \
+	tests/test-wire-future \
 	tests/test-machmsg \
 	tests/test-vm-proxy \
 	tests/test-msg-rcv-buffer \
