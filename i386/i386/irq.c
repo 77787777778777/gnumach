@@ -111,21 +111,17 @@ irq_unmask_unless_disabled (irq_t irq)
  * entry holds an unacknowledged interrupt or a dead entry has not been
  * reaped yet. The EOI path (ioapic_irq_eoi) must keep the pin masked for
  * as long as this holds, or a still asserted level line re-fires out of
- * the EOI and livelocks the cpu. Takes only the per-irq lock, and is
- * never called while holding ioapic_lock: mask_irq/unmask_irq nest the
- * locks the other way round (per-irq lock, then ioapic_lock). */
+ * the EOI and livelocks the cpu.
+ *
+ * To be called with ioapic_lock held.  __disable_irq and __enable_irq
+ * change the count first and then the pin, for which they take that lock.
+ * So they have either done both, or change the pin after the caller.  The
+ * per-irq lock is not taken: they hold it while they wait for ioapic_lock. */
 int
 irq_disable_count_held (irq_t irq)
 {
-  spl_t s;
-  int held;
-  struct nested_irq *nirq = &nested_irqs[irq];
-
   assert (irq < NINTR);
-  s = simple_lock_irq(&nirq->irq_lock);
-  held = nirq->ndisabled > 0;
-  simple_unlock_irq(s, &nirq->irq_lock);
-  return held;
+  return *(volatile int32_t *) &nested_irqs[irq].ndisabled > 0;
 }
 
 struct irqdev irqtab = {

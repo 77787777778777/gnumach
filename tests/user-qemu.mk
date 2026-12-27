@@ -300,6 +300,7 @@ USER_TESTS := \
 	tests/test-intr-port-refs \
 	tests/test-clock-rate \
 	tests/test-thread-switch \
+	tests/test-intr-level \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
 	tests/test-pte-dirty \
@@ -366,6 +367,12 @@ tests/test-intr-share: QEMU_OPTS += -nic none -device e1000e
 # Here one thread copies while another changes the map.
 tests/test-vm-copy-overwrite.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-vm-page-flags.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# The driver can acknowledge an interrupt on another processor than the one
+# which took it.  With the older version of the IOAPIC, which KVM has too, the
+# kernel changes the pin at the end of an interrupt.
+tests/test-intr-level.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-intr-level: QEMU_OPTS += -global ioapic.version=17
 
 #
 # helpers for interactive test run and debug
