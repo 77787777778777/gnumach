@@ -262,6 +262,7 @@ USER_TESTS := \
 	tests/test-timeout-long \
 	tests/test-mach_port \
 	tests/test-vm-map-race \
+	tests/test-urefs \
 	tests/test-vm \
 	tests/test-vm-pager-create \
 	tests/test-vm-pager-port-refs \
