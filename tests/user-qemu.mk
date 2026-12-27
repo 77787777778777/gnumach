@@ -290,6 +290,7 @@ USER_TESTS := \
 	tests/test-task-list-race \
 	tests/test-threads \
 	tests/test-clock-processors \
+	tests/test-thread-times \
 	tests/test-idle-wakeup \
 	tests/test-low-memory \
 	tests/test-intr-port-refs \
