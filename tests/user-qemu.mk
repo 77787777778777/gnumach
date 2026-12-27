@@ -292,6 +292,7 @@ USER_TESTS := \
 	tests/test-exception-reply-port \
 	tests/test-pte-dirty \
 	tests/test-thread-self-state-fp \
+	tests/test-vm-free-balance \
 	tests/test-thread-wait-race \
 	tests/test-uninterruptible-aging \
 	tests/test-thread-abort-race \
@@ -329,6 +330,9 @@ tests/test-vm-copy-unavailable: QEMU_OPTS += -m 512
 tests/test-vm-copy-zero: QEMU_OPTS += -m 512
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# Here one thread frees memory while another one uses it up.
+tests/test-vm-free-balance.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 #
 # helpers for interactive test run and debug
