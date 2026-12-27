@@ -265,6 +265,7 @@ USER_TESTS := \
 	tests/test-vm-map-race \
 	tests/test-urefs \
 	tests/test-vm \
+	tests/test-vm-fault-wakeup \
 	tests/test-vm-pager-create \
 	tests/test-vm-pager-dead \
 	tests/test-vm-page-flags \
@@ -354,6 +355,10 @@ tests/test-low-memory: QEMU_OPTS += -m 256
 tests/test-vm-page-flags: QEMU_OPTS += -m 512
 
 # In these, two threads use the same port or the same pages at a time.
+# In this one, two threads touch the same page at a time.
+tests/test-vm-fault-wakeup.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-task-list-race.iso: GNUMACH_ARGS += default_pset_cpus=2
