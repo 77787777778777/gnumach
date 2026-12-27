@@ -256,6 +256,8 @@ USER_TESTS := \
 	tests/test-timeout-long \
 	tests/test-mach_port \
 	tests/test-vm \
+	tests/test-map-beside-compute \
+	tests/test-map-beside-idle \
 	tests/test-vm-pager-create \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-fault-suspend \
@@ -284,6 +286,9 @@ USER_TESTS := \
 	tests/test-default-pset-cpus-all
 
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
+
+# Two processors change mappings, the others go in and out of the idle loop.
+tests/test-map-beside-idle: QEMU_SMP = 4
 
 # The same checks with two of four processors in the default set, and with
 # more processors asked for than there are.
