@@ -258,6 +258,7 @@ USER_TESTS := \
 	tests/test-hello \
 	tests/test-mach_host \
 	tests/test-gsync \
+	tests/test-reference-interrupts \
 	tests/test-gsync-timeout \
 	tests/test-timeout-long \
 	tests/test-gsync-fault \
