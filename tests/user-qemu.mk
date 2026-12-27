@@ -300,12 +300,17 @@ USER_TESTS := \
 	tests/test-uninterruptible-aging \
 	tests/test-thread-abort-race \
 	tests/test-processor-sets \
+	tests/test-map-beside-compute \
+	tests/test-map-beside-idle \
 	tests/test-default-pset-cpus \
 	tests/test-default-pset-cpus-all \
 	tests/test-clock-jump \
 	tests/test-clock-order
 
 USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
+
+# Two processors change mappings, the others go in and out of the idle loop.
+tests/test-map-beside-idle: QEMU_SMP = 4
 
 # Tests whose fault shows only while a debugger holds a window open.  "make
 # check" does not run them; the top of each source says how to run it.
