@@ -337,6 +337,7 @@ USER_TESTS := \
 	tests/test-default-pset-cpus \
 	tests/test-vm-cached-objects \
 	tests/test-default-pset-cpus-all \
+	tests/test-reference-interrupts \
 	tests/test-clock-jump \
 	tests/test-vm-fault-map-lock \
 	tests/test-clock-order
