@@ -261,6 +261,7 @@ USER_TESTS := \
 	tests/test-syscalls \
 	tests/test-machmsg \
 	tests/test-vm-proxy \
+	tests/test-vm-free-balance \
 	tests/test-msg-rcv-buffer \
 	tests/test-quantum-rotation \
 	tests/test-oolports \
@@ -289,6 +290,7 @@ tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-free-balance.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 #
