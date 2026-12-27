@@ -3232,8 +3232,8 @@ The @var{size} returned is the size of the located region in bytes.
 region.  @var{inheritance} is the inheritance attribute for this region.
 @var{shared} tells if the region is shared or not.  The port
 @var{object_name} identifies the memory object associated with this
-region, and @var{offset} is the offset into the pager object that this
-region begins at.
+region; it is @code{MACH_PORT_NULL} for anonymous memory.  @var{offset}
+is the offset into the pager object that this region begins at.
 @c XXX cross ref pager_init
 
 The function returns @code{KERN_SUCCESS} if the memory region was

@@ -268,6 +268,8 @@ USER_TESTS := \
 	tests/test-vm-fault-suspend \
 	tests/test-vm-proxy-dead \
 	tests/test-write-protect \
+	tests/test-vm-partial-free \
+	tests/test-vm-fault-unmap-race \
 	tests/test-syscalls \
 	tests/test-wire-future \
 	tests/test-machmsg \
