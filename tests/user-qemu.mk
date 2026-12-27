@@ -274,6 +274,7 @@ USER_TESTS := \
 	tests/test-vm-page-flags \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-fault-suspend \
+	tests/test-vm-pager-error-lock \
 	tests/test-vm-proxy-dead \
 	tests/test-write-protect \
 	tests/test-vm-partial-free \
