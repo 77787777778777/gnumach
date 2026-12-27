@@ -1946,6 +1946,24 @@ thread_t		stuck_threads[MAX_STUCK_THREADS];
 int			stuck_count = 0;
 
 /*
+ *	Whether a thread which is on a run queue, or was on one, has to
+ *	run.  One which was woken from an uninterruptible wait has to even
+ *	if it is suspended: it may hold a lock, and stops only later.
+ */
+static inline boolean_t
+thread_has_to_run(thread_t thread)
+{
+	switch (thread->state & TH_SCHED_STATE) {
+	    case TH_RUN:
+	    case TH_RUN		  | TH_UNINT:
+	    case TH_RUN | TH_SUSP | TH_UNINT:
+		return TRUE;
+	    default:
+		return FALSE;
+	}
+}
+
+/*
  *	do_runq_scan is the guts of pass 1.  It scans a runq for
  *	stuck threads.  A boolean is returned indicating whether
  *	it ran out of space.
@@ -1973,7 +1991,7 @@ do_runq_scan(
 		     */
 		    thread_t next = (thread_t) queue_next(&thread->links);
 
-		    if ((thread->state & TH_SCHED_STATE) == TH_RUN &&
+		    if (thread_has_to_run(thread) &&
 			sched_tick - thread->sched_stamp > 1) {
 			    /*
 			     *	Stuck, save its id for later.
@@ -2059,7 +2077,7 @@ void do_thread_scan(void)
 		stuck_threads[stuck_count] = THREAD_NULL;
 		s = splsched();
 		thread_lock(thread);
-		if ((thread->state & TH_SCHED_STATE) == TH_RUN) {
+		if (thread_has_to_run(thread)) {
 			/*
 			 *	Do the priority update.  Call
 			 *	thread_setrun because thread is
