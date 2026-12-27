@@ -451,6 +451,15 @@ static memory_object_lock_result_t memory_object_lock_page(
 	if (m->busy)
 		return(MEMORY_OBJECT_LOCK_RESULT_MUST_BLOCK);
 
+	/*
+	 *	After the memory manager reported an error, the page
+	 *	may still be a fictitious one, until the thread which
+	 *	waits for it throws it away.  It holds no data either.
+	 */
+
+	if (m->error && m->fictitious)
+		return(MEMORY_OBJECT_LOCK_RESULT_DONE);
+
 	assert(!m->fictitious);
 
 	if (m->wire_count != 0) {

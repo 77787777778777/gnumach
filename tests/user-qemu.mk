@@ -282,6 +282,7 @@ USER_TESTS := \
 	tests/test-mach_port \
 	tests/test-vm \
 	tests/test-vm-pager-create \
+	tests/test-vm-pager-error-lock \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-object-lookup \
 	tests/test-vm-pager-port-dies \
