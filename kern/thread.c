@@ -1255,17 +1255,19 @@ void thread_hold(
 }
 
 /*
- *	thread_dowait:
- *
  *	Wait for a thread to actually enter stopped state.
  *
- *	must_halt argument indicates if this may fail on interruption.
- *	This is FALSE only if called from thread_abort via thread_halt.
+ *	Threads which wait uninterruptibly here do not count as stopped.  If
+ *	they hold each other in a circle, all of them would wait forever.  So
+ *	this fails if the current thread is held itself and the other thread is
+ *	not interruptible.  Each one declares its wait before it looks at the
+ *	other thread, so the last one in a circle finds both.
  */
-kern_return_t
-thread_dowait(
+static kern_return_t
+thread_wait_stopped(
 	thread_t		thread,
-	boolean_t		must_halt)
+	boolean_t		must_halt,
+	boolean_t		interruptible)
 {
 	boolean_t		need_wakeup;
 	kern_return_t		ret = KERN_SUCCESS;
@@ -1300,7 +1302,7 @@ thread_dowait(
 	     *	waiting for each other would deadlock.  A thread which stops
 	     *	after we have looked at it finds the wait declared.
 	     */
-	    assert_wait(TH_EV_WAKE_ACTIVE(thread), TRUE);
+	    assert_wait(TH_EV_WAKE_ACTIVE(thread), interruptible);
 	    thread_lock(thread);
 	    switch (thread->state & TH_SCHED_STATE) {
 		case			TH_SUSP:
@@ -1346,6 +1348,14 @@ thread_dowait(
 		     *	(thread_block will stop it in the latter case).
 		     *	Check for failure if interrupted.
 		     */
+		    if (!interruptible && (thread->state & TH_UNINT) &&
+			(current_thread()->state & TH_SUSP)) {
+			thread_unlock(thread);
+			clear_wait(current_thread(), THREAD_AWAKENED, FALSE);
+			ret = KERN_FAILURE;
+			goto out;
+		    }
+
 		    thread->wake_active = TRUE;
 		    thread_unlock(thread);
 		    thread_block(thread_no_continuation);
@@ -1374,7 +1384,64 @@ out:
 	if (need_wakeup)
 	    thread_wakeup(TH_EV_WAKE_ACTIVE(thread));
 
+	if (!interruptible) {
+	    /*
+	     *	The last wait has not blocked, which would have reset this.
+	     */
+	    s = splsched();
+	    thread_lock(current_thread());
+	    current_thread()->state &= ~TH_UNINT;
+	    thread_unlock(current_thread());
+	    (void) splx(s);
+	    thread_wakeup(TH_EV_STATE(current_thread()));
+	}
+
 	return ret;
+}
+
+/*
+ *	thread_dowait:
+ *
+ *	Wait for a thread to actually enter stopped state.
+ *
+ *	must_halt argument indicates if this may fail on interruption.
+ *	This is FALSE only if called from thread_abort via thread_halt.
+ */
+kern_return_t
+thread_dowait(
+	thread_t		thread,
+	boolean_t		must_halt)
+{
+	return thread_wait_stopped(thread, must_halt, TRUE);
+}
+
+/*
+ *	thread_hold_stopped:
+ *
+ *	Hold a thread and wait until it has stopped.  The current thread is
+ *	going to release it soon.
+ *
+ *	The current thread must not be suspended before that, as nobody else
+ *	releases the other thread, and that one may be just the one which has
+ *	suspended the current thread and would resume it.  So the wait is not
+ *	interruptible: thread_suspend() then waits until it is over.
+ */
+static void
+thread_hold_stopped(
+	thread_t		thread)
+{
+	for (;;) {
+		thread_hold(thread);
+		if (thread_wait_stopped(thread, TRUE, FALSE) == KERN_SUCCESS)
+			return;
+
+		/*
+		 *	The other thread may be waiting for this one to stop.
+		 *	Let it go, stop, and try again afterwards.
+		 */
+		thread_release(thread);
+		thread_block(thread_no_continuation);
+	}
 }
 
 void thread_release(
@@ -1506,8 +1573,7 @@ kern_return_t thread_get_state(
 	if (thread == THREAD_NULL || thread == current_thread())
 		return KERN_INVALID_ARGUMENT;
 
-	thread_hold(thread);
-	(void) thread_dowait(thread, TRUE);
+	thread_hold_stopped(thread);
 
 	ret = thread_getstatus(thread, flavor, old_state, old_state_count);
 
@@ -1538,8 +1604,7 @@ kern_return_t thread_set_state(
 	if (thread == THREAD_NULL || thread == current_thread())
 		return KERN_INVALID_ARGUMENT;
 
-	thread_hold(thread);
-	(void) thread_dowait(thread, TRUE);
+	thread_hold_stopped(thread);
 
 	ret = thread_setstatus(thread, flavor, new_state, new_state_count);
 
