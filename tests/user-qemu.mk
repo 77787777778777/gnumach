@@ -278,6 +278,7 @@ USER_TESTS := \
 	tests/test-pte-dirty \
 	tests/test-thread-self-state-fp \
 	tests/test-thread-wait-race \
+	tests/test-uninterruptible-aging \
 	tests/test-thread-abort-race \
 	tests/test-processor-sets \
 	tests/test-default-pset-cpus \
