@@ -306,6 +306,7 @@ USER_TESTS := \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
 	tests/test-pte-dirty \
+	tests/test-vm-copy-shadow \
 	tests/test-thread-self-state-fp \
 	tests/test-thread-wait-race \
 	tests/test-thread-abort-race \
@@ -339,6 +340,9 @@ DEBUGGER_TESTS := \
 DEBUGGER_TESTS_CLEAN = $(subst tests/,clean-,$(DEBUGGER_TESTS))
 # Two processors change mappings, the others go in and out of the idle loop.
 tests/test-map-beside-idle: QEMU_SMP = 4
+# In this one, copies are made while other threads read the previous ones.
+tests/test-vm-copy-shadow: QEMU_SMP = 4
+tests/test-vm-copy-shadow.iso: GNUMACH_ARGS += default_pset_cpus=4
 
 # The same checks with two of four processors in the default set, and with
 # more processors asked for than there are.
