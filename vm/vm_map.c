@@ -1144,10 +1144,12 @@ MACRO_END
 
 	/*
 	 *	See whether we can avoid creating a new entry (and object) by
-	 *	extending one of our neighbors.
+	 *	extending one of our neighbors.  Not if the new memory is to
+	 *	be wired: a neighbor that can be extended is not.
 	 */
 
-	if ((entry != vm_map_to_entry(map)) &&
+	if ((!map->wiring_required) &&
+	    (entry != vm_map_to_entry(map)) &&
 	    (entry->vme_end == start) &&
 	    (!entry->is_shared) &&
 	    (!entry->is_sub_map) &&
@@ -1185,7 +1187,8 @@ MACRO_END
 			RETURN(KERN_SUCCESS);
 		}
 	}
-	if ((next_entry != vm_map_to_entry(map)) &&
+	if ((!map->wiring_required) &&
+	    (next_entry != vm_map_to_entry(map)) &&
 	    (next_entry->vme_start == end) &&
 	    (!next_entry->is_shared) &&
 	    (!next_entry->is_sub_map) &&
