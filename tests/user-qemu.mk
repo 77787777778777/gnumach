@@ -298,6 +298,7 @@ USER_TESTS := \
 	tests/test-processor-sets \
 	tests/test-default-pset-cpus \
 	tests/test-default-pset-cpus-all \
+	tests/test-reference-interrupts \
 	tests/test-clock-jump \
 	tests/test-clock-order
 
