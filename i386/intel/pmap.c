@@ -3142,7 +3142,21 @@ phys_attribute_clear(
 #endif	/* MACH_PV_PAGETABLES */
 		    } while (--i > 0);
 		}
-		PMAP_UPDATE_TLBS(pmap, va, va + PAGE_SIZE);
+
+		/*
+		 *	A processor which still has the page in its TLB as
+		 *	modified would not set the modify bit again when it
+		 *	writes, so all of them have to forget the page.
+		 *	The reference bit is only a hint for page
+		 *	replacement: not seeing that a page is used until
+		 *	it has left the TLB of another processor is not
+		 *	worth an interrupt there for each page.
+		 */
+		if (bits & PHYS_MODIFIED)
+		    PMAP_UPDATE_TLBS(pmap, va, va + PAGE_SIZE);
+		else if (pmap->cpus_using & (1 << cpu_number()))
+		    INVALIDATE_TLB(pmap, va, va + PAGE_SIZE);
+
 		simple_unlock(&pmap->lock);
 	    }
 	}
