@@ -318,6 +318,7 @@ USER_TESTS := \
 	tests/test-thread-abort-race \
 	tests/test-suspend-scan \
 	tests/test-timeout-processors \
+	tests/test-task-end-held \
 	tests/test-processor-sets \
 	tests/test-ageing \
 	tests/test-default-pset-cpus \
@@ -394,6 +395,9 @@ tests/test-intr-level: QEMU_OPTS += -global ioapic.version=17
 
 # A second serial port to write to.
 tests/test-com-output: QEMU_OPTS += -serial null
+
+# Here the two threads of a task have to run at the same time.
+tests/test-task-end-held.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 #
 # helpers for interactive test run and debug
