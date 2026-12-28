@@ -280,6 +280,7 @@ USER_TESTS := \
 	tests/test-thread-wait-race \
 	tests/test-uninterruptible-aging \
 	tests/test-thread-abort-race \
+	tests/test-task-end-held \
 	tests/test-processor-sets \
 	tests/test-default-pset-cpus \
 	tests/test-default-pset-cpus-all
@@ -295,6 +296,9 @@ tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# Here the two threads of a task have to run at the same time.
+tests/test-task-end-held.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 #
 # helpers for interactive test run and debug
