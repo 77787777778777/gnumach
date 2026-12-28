@@ -294,6 +294,7 @@ kern_return_t task_terminate(
 	thread_t		thread, cur_thread;
 	queue_head_t		*list;
 	task_t			cur_task;
+	boolean_t		wakeup;
 	spl_t			s;
 
 	if (task == TASK_NULL)
@@ -332,12 +333,37 @@ kern_return_t task_terminate(
 			thread_terminate(cur_thread);
 			return KERN_FAILURE;
 		}
+
+		/*
+		 *	From here on nobody can stop this thread.  The other
+		 *	threads of the task are held next.  If one of them
+		 *	held this thread, or did so further below, this one
+		 *	would stop when it blocks, and nobody could release
+		 *	it: the task would never end.
+		 */
+		cur_thread->ends_task = TRUE;
+		cur_thread->state &= ~TH_SUSP;
+		thread_ast_clear(cur_thread, AST_HALT);
+		wakeup = cur_thread->wake_active;
+		cur_thread->wake_active = FALSE;
+
+		/*
+		 *	Holding the others takes their locks.  Do not have
+		 *	this thread's lock meanwhile: thread_halt takes the
+		 *	locks of two threads in the order of their addresses.
+		 */
+		thread_unlock(cur_thread);
 		task_hold_locked(task);
 		task->active = FALSE;
 		queue_remove(list, cur_thread, thread_t, thread_list);
-		thread_unlock(cur_thread);
 		(void) splx(s);
 		task_unlock(task);
+
+		/*
+		 *	Those who wait for this thread to stop can go on.
+		 */
+		if (wakeup)
+			thread_wakeup(TH_EV_WAKE_ACTIVE(cur_thread));
 
 		/*
 		 *	Shut down this thread's ipc now because it must

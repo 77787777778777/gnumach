@@ -332,6 +332,7 @@ void thread_init(void)
 	/* thread_template.suspend_count (later) */
 	thread_template.wait_result = KERN_SUCCESS;
 	thread_template.wake_active = FALSE;
+	thread_template.ends_task = FALSE;
 	thread_template.state = TH_SUSP | TH_SWAPPED;
 	thread_template.swap_func = thread_bootstrap_return;
 
@@ -839,7 +840,7 @@ kern_return_t thread_terminate(
 	/*
 	 *	Terminate victim thread.
 	 */
-	if (!thread->active) {
+	if (!thread->active || thread->ends_task) {
 		/*
 		 *	Someone else got there first.
 		 */
@@ -1032,6 +1033,15 @@ kern_return_t thread_halt(
 	}
 
 	/*
+	 *	A thread which terminates its own task does not stop.
+	 */
+	if (thread->ends_task) {
+		thread_unlock(thread);
+		(void) splx(s);
+		return KERN_FAILURE;
+	}
+
+	/*
 	 *	Suspend thread - inline version of thread_hold() because
 	 *	thread is already locked.
 	 */
@@ -1071,6 +1081,16 @@ kern_return_t thread_halt(
 	}
 
 	/*
+	 *	It may have begun to terminate its task while we waited.
+	 */
+	if (thread->ends_task) {
+		thread_unlock(thread);
+		(void) splx(s);
+		thread_release(thread);
+		return KERN_FAILURE;
+	}
+
+	/*
 	 *	Otherwise, have to do it ourselves.
 	 */
 		
@@ -1084,6 +1104,14 @@ kern_return_t thread_halt(
 		(void) splx(s);
 
 		ret = thread_dowait(thread, must_halt);
+
+		/*
+		 *	If the thread terminates its own task by now, it has
+		 *	not stopped.  Otherwise it is held and cannot begin
+		 *	with that.
+		 */
+		if (thread->ends_task)
+			ret = KERN_FAILURE;
 
 		/*
 		 *	If the dowait failed, so do we.  Drop AST_HALT, and
@@ -1192,9 +1220,17 @@ void	thread_halt_self(continuation_t continuation)
 		 */
 		ipc_thread_terminate(thread);
 
-		thread_hold(thread);
-
+		/*
+		 *	Not thread_hold, which does not stop a thread that
+		 *	has terminated its own task.  The reaper waits for
+		 *	this one to stop.
+		 */
 		s = splsched();
+		thread_lock(thread);
+		thread->suspend_count++;
+		thread->state |= TH_SUSP;
+		thread_unlock(thread);
+
 		simple_lock(&reaper_lock);
 		enqueue_tail(&reaper_queue, &(thread->links));
 		simple_unlock(&reaper_lock);
@@ -1240,6 +1276,9 @@ void	thread_halt_self(continuation_t continuation)
  *	Suspend execution of the specified thread.
  *	This is a recursive-style suspension of the thread, a count of
  *	suspends is maintained.
+ *
+ *	A thread which terminates its own task goes on.  It does not return
+ *	to user mode any more.
  */
 void thread_hold(
 	thread_t	thread)
@@ -1249,7 +1288,8 @@ void thread_hold(
 	s = splsched();
 	thread_lock(thread);
 	thread->suspend_count++;
-	thread->state |= TH_SUSP;
+	if (!thread->ends_task)
+		thread->state |= TH_SUSP;
 	thread_unlock(thread);
 	(void) splx(s);
 }
@@ -1257,7 +1297,8 @@ void thread_hold(
 /*
  *	thread_dowait:
  *
- *	Wait for a thread to actually enter stopped state.
+ *	Wait for a thread to actually enter stopped state.  Returns at once
+ *	for a thread which terminates its own task, as that does not stop.
  *
  *	must_halt argument indicates if this may fail on interruption.
  *	This is FALSE only if called from thread_abort via thread_halt.
@@ -1427,7 +1468,8 @@ kern_return_t thread_suspend(
 	if (thread->user_stop_count++ == 0) {
 		hold = TRUE;
 		thread->suspend_count++;
-		thread->state |= TH_SUSP;
+		if (!thread->ends_task)
+			thread->state |= TH_SUSP;
 	}
 	thread_unlock(thread);
 	(void) splx(spl);
@@ -1509,7 +1551,11 @@ kern_return_t thread_get_state(
 	thread_hold(thread);
 	(void) thread_dowait(thread, TRUE);
 
-	ret = thread_getstatus(thread, flavor, old_state, old_state_count);
+	/*	It is not stopped if it terminates its own task.	*/
+	if (thread->ends_task)
+		ret = KERN_FAILURE;
+	else
+		ret = thread_getstatus(thread, flavor, old_state, old_state_count);
 
 	thread_release(thread);
 	return ret;
@@ -1541,7 +1587,11 @@ kern_return_t thread_set_state(
 	thread_hold(thread);
 	(void) thread_dowait(thread, TRUE);
 
-	ret = thread_setstatus(thread, flavor, new_state, new_state_count);
+	/*	It is not stopped if it terminates its own task.	*/
+	if (thread->ends_task)
+		ret = KERN_FAILURE;
+	else
+		ret = thread_setstatus(thread, flavor, new_state, new_state_count);
 
 	thread_release(thread);
 	return ret;
@@ -1937,7 +1987,7 @@ thread_doassign(
 	processor_set_t			pset;
 	boolean_t			old_empty, new_empty;
 	boolean_t			recompute_pri = FALSE;
-	boolean_t			wakeup;
+	boolean_t			wakeup, queued;
 	spl_t				s;
 	
 	/*
@@ -1990,6 +2040,13 @@ Restart:
 	s = splsched();
 	thread_lock(thread);
 
+	/*
+	 *	A thread which terminates its own task has not stopped.  If
+	 *	it waits for a processor of the old pset, let it wait for one
+	 *	of the new pset instead.
+	 */
+	queued = rem_runq(thread) != RUN_QUEUE_NULL;
+
 	thread_change_psets(thread, pset, new_pset);
 
 	old_empty = pset->empty;
@@ -2022,6 +2079,9 @@ Restart:
 	}
 
 	pset_unlock(new_pset);
+
+	if (queued)
+		thread_setrun(thread, TRUE);
 
 	if (recompute_pri)
 		compute_priority(thread, TRUE);
