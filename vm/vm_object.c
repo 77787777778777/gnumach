@@ -1840,10 +1840,14 @@ vm_object_t vm_object_lookup(
 	vm_object_t	object = VM_OBJECT_NULL;
 
 	if (IP_VALID(port)) {
-		ip_lock(port);
+		/*
+		 *	Do not lock the port.  Its object changes only while
+		 *	the cache is locked, and then the port is locked
+		 *	after the cache.
+		 */
+		vm_object_cache_lock();
 		if (ip_active(port) &&
 		    (ip_kotype(port) == IKOT_PAGING_REQUEST)) {
-			vm_object_cache_lock();
 			object = (vm_object_t) port->ip_kobject;
 			vm_object_lock(object);
 
@@ -1854,9 +1858,8 @@ vm_object_t vm_object_lookup(
 
 			object->ref_count++;
 			vm_object_unlock(object);
-			vm_object_cache_unlock();
 		}
-		ip_unlock(port);
+		vm_object_cache_unlock();
 	}
 
 	return object;
@@ -1868,10 +1871,9 @@ vm_object_t vm_object_lookup_name(
 	vm_object_t	object = VM_OBJECT_NULL;
 
 	if (IP_VALID(port)) {
-		ip_lock(port);
+		vm_object_cache_lock();
 		if (ip_active(port) &&
 		    (ip_kotype(port) == IKOT_PAGING_NAME)) {
-			vm_object_cache_lock();
 			object = (vm_object_t) port->ip_kobject;
 			vm_object_lock(object);
 
@@ -1882,9 +1884,8 @@ vm_object_t vm_object_lookup_name(
 
 			object->ref_count++;
 			vm_object_unlock(object);
-			vm_object_cache_unlock();
 		}
-		ip_unlock(port);
+		vm_object_cache_unlock();
 	}
 
 	return object;
@@ -2003,9 +2004,7 @@ restart:
 		 *	gone.  If the port dies after this check, its object
 		 *	stays until vm_object_destroy gets the cache lock.
 		 *
-		 *	Do not lock the port for this.  It may be of any
-		 *	type, and vm_object_lookup takes the lock of a
-		 *	request port before the cache lock.
+		 *	The lock of the port is not needed for this.
 		 */
 
 		if (!ip_active(pager)) {
