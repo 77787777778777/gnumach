@@ -238,6 +238,7 @@ timer_measure_10x_apic_hz(void)
     tmp_timer.fcn = timer_expiry_callback;
     tmp_timer.param = (void *)&done;
     tmp_timer.set = 0;
+    tmp_timer.running = 0;
 
     printf("timer calibration...");
 
