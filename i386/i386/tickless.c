@@ -218,9 +218,13 @@ tickless_exit(void)
 		return;
 	}
 
-	clock_catchup();
+	clock_catchup(FALSE);
 	pit_periodic_restart();
-	tickless_active = 0;
+
+	/* Time has passed since the catch up, on a busy host more than
+	 * a tick, and readers were told all of it.  From now on they
+	 * are told one tick at most, so charge it now.  */
+	clock_catchup(TRUE);
 
 	splx(s);
 }
@@ -245,7 +249,7 @@ tickless_clock_intr(void)
 	if (!tickless_active)
 		return 0;
 
-	clock_catchup();
+	clock_catchup(FALSE);
 #ifdef LINUX_DEV
 	linux_timer_intr();
 #endif	/* LINUX_DEV */
