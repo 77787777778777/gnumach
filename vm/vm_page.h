@@ -115,7 +115,7 @@ struct vm_page {
 			external_laundry:1,	/* same as laundry for external pagers (P)*/
 			free:1,		/* page is on free list (P) */
 			reference:1,	/* page has been used (P) */
-			external:1,	/* page in external object (P) */
+			external:1,	/* not stored by the default pager (P) */
 			busy:1,		/* page is in transit (O) */
 			wanted:1,	/* someone is waiting for page (O) */
 			tabled:1,	/* page is in VP table (O) */

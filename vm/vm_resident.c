@@ -336,7 +336,7 @@ void vm_page_insert(
 	assert(!mem->active && !mem->inactive);
 	assert(!mem->external);
 
-	if (!object->internal) {
+	if (vm_object_stored_elsewhere(object)) {
 		mem->external = TRUE;
 		vm_object_external_pages++;
 	}
@@ -417,7 +417,7 @@ void vm_page_replace(
 	assert(!mem->active && !mem->inactive);
 	assert(!mem->external);
 
-	if (!object->internal) {
+	if (vm_object_stored_elsewhere(object)) {
 		mem->external = TRUE;
 		vm_object_external_pages++;
 	}

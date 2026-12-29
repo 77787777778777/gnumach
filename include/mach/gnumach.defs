@@ -282,3 +282,15 @@ routine vm_page_read_if_present(
 		target_task	: vm_task_t;
 		vaddr		: vm_address_t;
 		out	page		: vm_page_data_t);
+
+/*
+ *	The default memory manager tells the kernel whether it has room for
+ *	more pages.  While it has none, the kernel keeps in memory those
+ *	pages for which the default memory manager would need room.
+ *
+ *	A new default memory manager is expected to have room until it
+ *	says otherwise.
+ */
+routine vm_default_memory_manager_room(
+		host_priv	: host_priv_t;
+		has_room	: boolean_t);
