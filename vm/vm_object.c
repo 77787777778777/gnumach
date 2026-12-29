@@ -702,8 +702,14 @@ vm_object_pager_wakeup(
 	vm_object_cache_lock();
 	assert(ip_kotype(pager) == IKOT_PAGER_TERMINATING);
 	someone_waiting = (pager->ip_kobject != IKO_NULL);
+	/*
+	 *	The pager can destroy its port at any time.  A dead port
+	 *	keeps its type, ipc_kobject_destroy may not have seen it yet.
+	 */
+	ip_lock(pager);
 	if (ip_active(pager))
-		ipc_kobject_set(pager, IKO_NULL, IKOT_NONE);
+		ipc_kobject_set_locked(pager, IKO_NULL, IKOT_NONE);
+	ip_unlock(pager);
 	vm_object_cache_unlock();
 	if (someone_waiting) {
 		thread_wakeup((event_t) pager);
@@ -2368,10 +2374,17 @@ void vm_object_remove(
 	assert(vm_object_cache_locked());
 
 	if ((port = object->pager) != IP_NULL) {
-		if (ip_kotype(port) == IKOT_PAGER)
-			ipc_kobject_set(port, IKO_NULL,
-					IKOT_PAGER_TERMINATING);
-		 else if (ip_kotype(port) != IKOT_NONE)
+		if (ip_kotype(port) == IKOT_PAGER) {
+			/*
+			 *	The port can have died.  Then vm_object_destroy
+			 *	waits for the cache lock, and must not find
+			 *	the object any more.
+			 */
+			ip_lock(port);
+			ipc_kobject_set_locked(port, IKO_NULL,
+					       IKOT_PAGER_TERMINATING);
+			ip_unlock(port);
+		} else if (ip_kotype(port) != IKOT_NONE)
 			panic("vm_object_remove: bad object port");
 	}
 	if ((port = object->pager_request) != IP_NULL) {
