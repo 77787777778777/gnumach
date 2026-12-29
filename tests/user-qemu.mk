@@ -260,6 +260,7 @@ USER_TESTS := \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-pager-unreachable \
 	tests/test-vm-object-lookup \
+	tests/test-vm-pager-port-dies \
 	tests/test-vm-fault-suspend \
 	tests/test-vm-proxy-dead \
 	tests/test-syscalls \
@@ -302,6 +303,7 @@ tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-vm-object-lookup.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-pager-port-dies.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
