@@ -755,7 +755,28 @@ void softclock(void)
 		}
 	}
 	nextsoftcheck = NULL;
+#if	NCPUS > 1
+	{
+		boolean_t	ask = FALSE;
+
+		if (fine_timer_arm != NULL && cpu_number() != master_cpu
+		    && fine_busy != 0) {
+			timeout_t	t = (timeout_t)
+				queue_first(&fine_queues[fine_first]);
+
+			if (fine_timer_set == 0
+			    || t->t_deadline < fine_timer_set) {
+				fine_timer_set = t->t_deadline;
+				ask = TRUE;
+			}
+		}
+		simple_unlock_irq(s, &twheel_lock);
+		if (ask)
+			cause_timeout_check();
+	}
+#else	/* NCPUS > 1 */
 	simple_unlock_irq(s, &twheel_lock);
+#endif	/* NCPUS > 1 */
 
 	if (fine_timer_arm != NULL)
 		run_fine_timeouts();
