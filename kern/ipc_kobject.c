@@ -288,6 +288,7 @@ void
 ipc_kobject_set(ipc_port_t port, ipc_kobject_t kobject, ipc_kobject_type_t type)
 {
 	ip_lock(port);
+	assert(ip_active(port));
 	ipc_kobject_set_locked(port, kobject, type);
 	ip_unlock(port);
 }
@@ -298,14 +299,14 @@ ipc_kobject_set(ipc_port_t port, ipc_kobject_t kobject, ipc_kobject_type_t type)
  *		As per ipc_kobject_set but see Conditions.
  *	Conditions:
  *		Port must be locked by the caller and remains locked after
- *              return.  The port must be active.
+ *              return.  If the port has died, ipc_kobject_destroy can
+ *		still look at what is set here.
  */
 
 void
 ipc_kobject_set_locked(ipc_port_t port, ipc_kobject_t kobject,
 		       ipc_kobject_type_t type)
 {
-	assert(ip_active(port));
 	port->ip_bits = (port->ip_bits &~ IO_BITS_KOTYPE) | type;
 	port->ip_kobject = kobject;
 }
