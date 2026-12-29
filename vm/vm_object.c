@@ -511,6 +511,22 @@ void vm_object_deallocate(
 }
 
 /*
+ *	Tell whether nobody can need what OBJECT holds.
+ *
+ *	The default pager keeps a memory object only as long as somebody has
+ *	a right to it.  When that is just the kernel, for this object, nobody
+ *	can map it again.
+ *
+ *	The object must be locked.
+ */
+static boolean_t vm_object_is_unreachable(
+	vm_object_t	object)
+{
+	return memory_manager_default_port(object->pager)
+		&& ipc_port_only_send(object->pager);
+}
+
+/*
  *	Routine:	vm_object_terminate
  *	Purpose:
  *		Free all resources associated with a vm_object.
@@ -606,7 +622,15 @@ void vm_object_terminate(
 		if (!p->dirty)
 			p->dirty = pmap_is_modified(p->phys_addr);
 
-		if (p->dirty || p->precious) {
+		/*
+		 *	Do not write a page which nobody can need.  That
+		 *	would take memory for each of them, and this thread
+		 *	may hold the lock of its map, so that it cannot wait
+		 *	for memory.
+		 */
+
+		if ((p->dirty || p->precious) &&
+		    !vm_object_is_unreachable(object)) {
 			p->busy = TRUE;
 			vm_pageout_page(p, FALSE, TRUE); /* flush page */
 		} else {
