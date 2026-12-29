@@ -343,6 +343,7 @@ USER_TESTS := \
 	tests/test-thread-wait-race \
 	tests/test-uninterruptible-aging \
 	tests/test-thread-abort-race \
+	tests/test-timeout-thread-end \
 	tests/test-processor-sets \
 	tests/test-default-pset-cpus \
 	tests/test-vm-cached-objects \
