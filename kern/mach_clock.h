@@ -115,8 +115,9 @@ extern boolean_t reset_timeout(timeout_t t);
 extern void init_timeout (void);
 
 /* Advance the clock and the timeout wheel across a measured
-   counter gap.  Master CPU only.  */
-extern void clock_catchup (void);
+   counter gap, and with TICK_STARTED clear tickless_active in the
+   same step.  Master CPU only.  */
+extern void clock_catchup (boolean_t tick_started);
 
 /* Nearest armed timeout visible in the wheel, as a set_timeout
    style interval offset, or -1 when none is visible within the
