@@ -1071,6 +1071,39 @@ ipc_port_copy_send(
 }
 
 /*
+ *	Routine:	ipc_port_only_send
+ *	Purpose:
+ *		Tell whether the caller's naked send right is the only one.
+ *		Then nobody but the receiver can make another.
+ *
+ *		Each message which waits at the port has a right to it, too.
+ *		Send rights of messages do not count here.  A message can
+ *		have a send-once right instead, and then it must not be taken
+ *		for one with a send right.  So the answer is no if there is a
+ *		send-once right, other than that for a no-senders
+ *		notification.
+ *	Conditions:
+ *		Nothing locked.
+ */
+
+boolean_t
+ipc_port_only_send(
+	ipc_port_t	port)
+{
+	boolean_t only;
+
+	assert(IP_VALID(port));
+
+	ip_lock(port);
+	only = ip_active(port)
+		&& (port->ip_srights <= 1 + port->ip_msgcount)
+		&& (port->ip_sorights == (port->ip_nsrequest == port));
+	ip_unlock(port);
+
+	return only;
+}
+
+/*
  *	Routine:	ipc_port_copyout_send
  *	Purpose:
  *		Copyout a naked send right (possibly null/dead),
