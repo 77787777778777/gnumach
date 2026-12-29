@@ -282,6 +282,7 @@ USER_TESTS := \
 	tests/test-gsync-requeue \
 	tests/test-gsync-timeout \
 	tests/test-timeout-long \
+	tests/test-gsync-contention \
 	tests/test-mach_port \
 	tests/test-vm \
 	tests/test-vm-pager-create \
@@ -364,6 +365,8 @@ DEBUGGER_TESTS_CLEAN = $(subst tests/,clean-,$(DEBUGGER_TESTS))
 tests/test-default-pset-cpus: QEMU_SMP = 4
 tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
+# Threads on two processors use the same bucket of gsync.
+tests/test-gsync-contention.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 # Here one thread copies while another changes the map.
