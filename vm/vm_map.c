@@ -2246,22 +2246,16 @@ void vm_map_entry_delete(
 				 entry->offset,
 				 entry->offset + size);
 	    } else {
-		pmap_remove(map->pmap, s, e);
 		/*
-		 *	If this object has no pager and our
-		 *	reference to the object is the only
-		 *	one, we can release the deleted pages
-		 *	now.
+		 *	The pages are released below, together with
+		 *	the object, when our reference is the last
+		 *	one.  That must not happen earlier: a copy
+		 *	object without pages looks as if the original
+		 *	had not changed since the copy was made, and
+		 *	vm_object_copy_delayed could still use it for
+		 *	another copy.
 		 */
-		vm_object_lock(object);
-		if ((!object->pager_created) &&
-		    (object->ref_count == 1) &&
-		    (object->paging_in_progress == 0)) {
-			vm_object_page_remove(object,
-				entry->offset,
-				entry->offset + size);
-		}
-		vm_object_unlock(object);
+		pmap_remove(map->pmap, s, e);
 	    }
         }
 
