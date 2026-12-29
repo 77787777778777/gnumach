@@ -240,6 +240,9 @@ TEST_TIME_LIMIT = 120
 # Many rounds on every processor take long without KVM, longer on a busy host.
 tests/test-pte-dirty: TEST_TIME_LIMIT = 400
 
+# In this one, a copy is released while another thread reads it.
+tests/test-vm-copy-release.iso: GNUMACH_ARGS += default_pset_cpus=2
+
 # In this one, tasks end while another thread lists them.
 tests/test-task-list-race.iso: GNUMACH_ARGS += default_pset_cpus=2
 
@@ -291,6 +294,7 @@ USER_TESTS := \
 	tests/test-machmsg \
 	tests/test-vm-proxy \
 	tests/test-msg-rcv-buffer \
+	tests/test-vm-copy-release \
 	tests/test-quantum-rotation \
 	tests/test-suspend-scan \
 	tests/test-oolports \
