@@ -824,8 +824,11 @@ uint64_t timeout_deadline(uint32_t msec)
  *	catchup_ns so no drift accumulates, drains the wheel through
  *	softclock and refreshes last_hpc_read.  Valid on the master CPU
  *	only, and a no-op when there is no high precision clock.
+ *
+ *	TICK_STARTED says that the periodic tick runs again.  Then
+ *	tickless_active is cleared together with the change of the time.
  */
-void clock_catchup(void)
+void clock_catchup(boolean_t tick_started)
 {
 	uint64_t	now, ns, ns_per_tick;
 	unsigned long	add_ticks;
@@ -858,6 +861,8 @@ void clock_catchup(void)
 		uint64_t	carry_ns = ns % TIME_NANOS_MAX;
 
 		hpc_update_begin();
+		if (tick_started)
+			tickless_active = 0;
 		time.seconds += ns / TIME_NANOS_MAX;
 		uptime.seconds += ns / TIME_NANOS_MAX;
 		time_value64_add_nanos(&time, carry_ns);
