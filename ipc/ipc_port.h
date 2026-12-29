@@ -288,6 +288,9 @@ ipc_port_make_send(ipc_port_t);
 extern ipc_port_t
 ipc_port_copy_send(ipc_port_t);
 
+extern boolean_t
+ipc_port_only_send(ipc_port_t);
+
 extern mach_port_name_t
 ipc_port_copyout_send(ipc_port_t, ipc_space_t);
 
