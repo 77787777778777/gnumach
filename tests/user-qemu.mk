@@ -260,6 +260,7 @@ USER_TESTS := \
 	tests/test-gsync \
 	tests/test-gsync-timeout \
 	tests/test-timeout-long \
+	tests/test-gsync-contention \
 	tests/test-mach_port \
 	tests/test-vm \
 	tests/test-vm-pager-create \
@@ -308,6 +309,8 @@ USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 tests/test-default-pset-cpus: QEMU_SMP = 4
 tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
+# Threads on two processors use the same bucket of gsync.
+tests/test-gsync-contention.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 # How soon the kernel uses which memory depends on how much there is.
