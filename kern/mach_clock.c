@@ -482,62 +482,10 @@ static void set_fine_timer(uint64_t deadline, uint64_t now)
 }
 
 /*
- *	Run the fine timeouts which are over and set the timer to the end of
- *	the next one.  This is what the timer's interrupt does, the one from
- *	another processor which has put a new timeout in front, and every tick:
- *	an interrupt which came too early sets the timer again, and for one
- *	which did not come at all the timeout ends with the next tick.
- *	With interrupts off.  Only the master processor has something to do
- *	here, but others may share its logical APIC ID and be interrupted, too.
- */
-void run_fine_timeouts(void)
-{
-	uint64_t	now = 0;
-	spl_t		s;
-
-	if (cpu_number() != master_cpu)
-		return;
-
-	s = simple_lock_irq(&twheel_lock);
-	/* As if the timer were set to a time long past: a timeout which comes
-	   while the functions run is seen here and needs no interrupt.  */
-	fine_timer_set = 1;
-	while (1) {
-		timeout_t	t = (timeout_t)queue_first(&fine_timeouts);
-		void		(*t_fcn)(void *);
-		void		*t_arg;
-
-		if (queue_empty(&fine_timeouts)) {
-			fine_timer_set = 0;
-			break;
-		}
-
-		if (t->t_deadline > now) {
-			now = uptime_ns();
-			if (t->t_deadline > now) {
-				set_fine_timer(t->t_deadline, now);
-				break;
-			}
-		}
-
-		queue_remove(&fine_timeouts, t, timeout_t, chain);
-		t->chain.prev = t->chain.next = NULL;
-		t->set &= ~(TIMEOUT_PENDING | TIMEOUT_FINE);
-		t_fcn = t->fcn;
-		t_arg = t->param;
-		simple_unlock_irq(s, &twheel_lock);
-		assert(t_fcn != 0);
-		t_fcn(t_arg);
-		s = simple_lock_irq(&twheel_lock);
-	}
-	simple_unlock_irq(s, &twheel_lock);
-}
-
-/*
- *	Run a timeout just removed from the wheel.  Keep track of a private
- *	timer until the call returns, even if another processor cancels it
- *	or sets it again.  A driver timer goes back to the static pool at
- *	once and may already have another use on return.
+ *	Run a timeout just removed from either queue.  Keep track of a
+ *	private timer until the call returns, even if another processor
+ *	cancels it or sets it again.  A driver timer goes back to the
+ *	static pool at once and may already have another use on return.
  */
 static spl_t run_timeout(timeout_t t, spl_t s)
 {
@@ -577,6 +525,51 @@ void drain_timeout(timeout_t t)
 	}
 	simple_unlock_irq(s, &twheel_lock);
 #endif
+}
+
+/*
+ *	Run the fine timeouts which are over and set the timer to the end of
+ *	the next one.  This is what the timer's interrupt does, the one from
+ *	another processor which has put a new timeout in front, and every tick:
+ *	an interrupt which came too early sets the timer again, and for one
+ *	which did not come at all the timeout ends with the next tick.
+ *	With interrupts off.  Only the master processor has something to do
+ *	here, but others may share its logical APIC ID and be interrupted, too.
+ */
+void run_fine_timeouts(void)
+{
+	uint64_t	now = 0;
+	spl_t		s;
+
+	if (cpu_number() != master_cpu)
+		return;
+
+	s = simple_lock_irq(&twheel_lock);
+	/* As if the timer were set to a time long past: a timeout which comes
+	   while the functions run is seen here and needs no interrupt.  */
+	fine_timer_set = 1;
+	while (1) {
+		timeout_t	t = (timeout_t)queue_first(&fine_timeouts);
+
+		if (queue_empty(&fine_timeouts)) {
+			fine_timer_set = 0;
+			break;
+		}
+
+		if (t->t_deadline > now) {
+			now = uptime_ns();
+			if (t->t_deadline > now) {
+				set_fine_timer(t->t_deadline, now);
+				break;
+			}
+		}
+
+		queue_remove(&fine_timeouts, t, timeout_t, chain);
+		t->chain.prev = t->chain.next = NULL;
+		t->set &= ~TIMEOUT_FINE;
+		s = run_timeout(t, s);
+	}
+	simple_unlock_irq(s, &twheel_lock);
 }
 
 /*

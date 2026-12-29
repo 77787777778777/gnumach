@@ -178,6 +178,50 @@ static void terminate(struct waiter *w)
   ASSERT_RET(err, "mach_port_deallocate");
 }
 
+/* Leave the receiver on the processor which runs its timeout.  On another
+   processor end the thread just as its receive should time out.  To hold
+   the race open, stop in thread_timeout for "retire" before clear_wait_for.
+   The thread may be taken off its task's list while stopped there, but it
+   must not be freed until thread_timeout returns.  */
+static volatile unsigned int ready;
+
+static void last_receive(void *arg)
+{
+  struct waiter *w = arg;
+  kernel_debug_name_t name = "retire";
+  int err = thread_set_name(mach_thread_self(), name);
+
+  ASSERT_RET(err, "thread_set_name");
+  ready = 1;
+  while (1)
+    ASSERT(receive(w, 1) == MACH_RCV_TIMED_OUT, "last receive");
+}
+
+static void end_receiver(processor_set_name_array_t sets, unsigned int nsets)
+{
+  mach_port_t own, other;
+  int err = task_get_assignment(mach_task_self(), &own);
+
+  ASSERT_RET(err, "task_get_assignment");
+  for (unsigned int i = 0; i < nsets; i++) {
+    if (sets[i] == own)
+      continue;
+    err = host_processor_set_priv(host_priv(), sets[i], &other);
+    ASSERT_RET(err, "host_processor_set_priv");
+    struct waiter w = { .port = mach_reply_port() };
+
+    w.thread = test_thread_start(mach_task_self(), last_receive, &w);
+    err = thread_assign(mach_thread_self(), other);
+    ASSERT_RET(err, "thread_assign");
+    while (!ready)
+      __builtin_ia32_pause();
+    spin(1000);
+    terminate(&w);
+    printf("timeout-race: ended the receiver from another processor\n");
+    return;
+  }
+}
+
 int main(int argc, char *argv[], int envc, char *envp[])
 {
   processor_set_name_array_t sets = 0;
@@ -250,5 +294,7 @@ int main(int argc, char *argv[], int envc, char *envp[])
          waits, timed_out, early);
   ASSERT(early == 0, "a wait ended before its time");
   ASSERT(timed_out > 0 && timed_out < waits, "the waits did not race");
+  if (nsets > 1)
+    end_receiver(sets, nsets);
   return 0;
 }
