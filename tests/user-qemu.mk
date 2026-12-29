@@ -279,6 +279,7 @@ USER_TESTS := \
 	tests/test-vm \
 	tests/test-vm-pager-create \
 	tests/test-vm-pager-port-refs \
+	tests/test-vm-object-lookup \
 	tests/test-vm-pager-unreachable \
 	tests/test-vm-pager-dead \
 	tests/test-vm-fault-suspend \
@@ -368,6 +369,7 @@ tests/test-vm-wire-fails: TEST_TIME_LIMIT = 300
 
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-object-lookup.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 # In this one, copies are made while other threads read the previous ones.
 tests/test-vm-copy-shadow: QEMU_SMP = 4
