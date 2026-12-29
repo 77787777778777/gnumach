@@ -259,6 +259,7 @@ USER_TESTS := \
 	tests/test-mach_host \
 	tests/test-gsync \
 	tests/test-reference-interrupts \
+	tests/test-gsync-contention \
 	tests/test-gsync-timeout \
 	tests/test-timeout-long \
 	tests/test-gsync-fault \
@@ -362,6 +363,8 @@ tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 
+# Threads on two processors use the same bucket of gsync.
+tests/test-gsync-contention.iso: GNUMACH_ARGS += default_pset_cpus=2
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
 
