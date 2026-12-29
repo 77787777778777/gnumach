@@ -874,8 +874,9 @@ static void
 thread_release_and_exception_return(void)
 {
 	ipc_thread_t self = current_thread();
-	/* reply port must be released */
-	ipc_port_release(self->ith_port);
+	/* the reply port reference is released if still held */
+	if (self->ith_port != IP_NULL)
+		ipc_port_release(self->ith_port);
 	thread_exception_return();
 	/*NOTREACHED*/
 }
@@ -909,13 +910,18 @@ exception_raise_continue_slow(
 		 */
 
 		while (thread_should_halt(self)) {
-			/* if thread is about to terminate, release the port */
-			if (self->ast & AST_TERMINATE)
-				ipc_port_release(reply_port);
 			/*
-			 *	Use the continuation to release the port in
-			 *	case the thread is about to halt.
+			 *	A thread which is ending (AST_TERMINATE, or the
+			 *	active flag is cleared by another thread which
+			 *	terminates it) gives up the receive reference
+			 *	here: its halt continuation will not release it.
+			 *	A soft halt keeps the reference for the
+			 *	continuation thread_release_and_exception_return.
 			 */
+			if (!self->active || (self->ast & AST_TERMINATE)) {
+				ipc_port_release(reply_port);
+				self->ith_port = IP_NULL;
+			}
 			thread_halt_self(thread_release_and_exception_return);
 		}
 
