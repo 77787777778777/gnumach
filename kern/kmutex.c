@@ -35,22 +35,26 @@ kern_return_t kmutex_lock (struct kmutex *mtxp, boolean_t interruptible)
     /* Unowned mutex - We're done. */
     return (KERN_SUCCESS);
 
-  /* The mutex is locked. We may have to sleep. */
-  simple_lock (&mtxp->lock);
-  if (atomic_swap_acq (&mtxp->state, KMUTEX_CONTENDED) == KMUTEX_AVAIL)
+  /* The mutex is locked. We may have to sleep. Whoever takes it from here
+   * on leaves it marked as contended, as others may still sleep: only one
+   * of them is woken at a time. */
+  while (1)
     {
-      /* The mutex was released in-between. */
-      simple_unlock (&mtxp->lock);
-      return (KERN_SUCCESS);
-    }
+      simple_lock (&mtxp->lock);
+      if (atomic_swap_acq (&mtxp->state, KMUTEX_CONTENDED) == KMUTEX_AVAIL)
+        {
+          /* The mutex was released in-between. */
+          simple_unlock (&mtxp->lock);
+          return (KERN_SUCCESS);
+        }
 
-  /* Sleep and check the result value of the waiting, in order to
-   * inform our caller if we were interrupted or not. Note that
-   * we don't need to set again the mutex state. The owner will
-   * handle that in every case. */
-  thread_sleep ((event_t)mtxp, (simple_lock_t)&mtxp->lock, interruptible);
-  return (current_thread()->wait_result == THREAD_AWAKENED ?
-    KERN_SUCCESS : KERN_INTERRUPTED);
+      thread_sleep ((event_t)mtxp, (simple_lock_t)&mtxp->lock, interruptible);
+
+      /* Inform our caller if we were interrupted. */
+      if (interruptible &&
+          current_thread()->wait_result != THREAD_AWAKENED)
+        return (KERN_INTERRUPTED);
+    }
 }
 
 kern_return_t kmutex_trylock (struct kmutex *mtxp)
@@ -65,12 +69,11 @@ void kmutex_unlock (struct kmutex *mtxp)
     /* No waiters - We're done. */
     return;
 
+  /* Release the mutex before waking a thread, and do not hand it over. It
+   * takes that thread long to run, and nobody could use the mutex meanwhile:
+   * all others would go to sleep, too, and it would never get free again. */
   simple_lock (&mtxp->lock);
-
-  if (!thread_wakeup_one ((event_t)mtxp))
-    /* Any threads that were waiting on this mutex were
-     * interrupted and left - Reset the mutex state. */
-    mtxp->state = KMUTEX_AVAIL;
-
+  atomic_swap_rel (&mtxp->state, KMUTEX_AVAIL);
+  thread_wakeup_one ((event_t)mtxp);
   simple_unlock (&mtxp->lock);
 }
