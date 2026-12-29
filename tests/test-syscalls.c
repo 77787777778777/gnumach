@@ -50,7 +50,9 @@ kern_return_t catch_exception_raise(mach_port_t exception_port,
   last_exc.code = code;
   last_exc.subcode = subcode;
   thread_terminate(thread);
-  return KERN_SUCCESS;
+  /* The thread which took the exception has ended, and its reply port with
+     it; there is nobody to reply to.  */
+  return MIG_NO_REPLY;
 }
 
 void test_syscall_bad_arg_on_stack(void *arg)
