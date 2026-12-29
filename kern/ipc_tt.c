@@ -289,6 +289,7 @@ void
 ipc_thread_terminate(thread_t thread)
 {
 	ipc_port_t kport;
+	ipc_port_t reply;
 
 	ith_lock(thread);
 	kport = thread->ith_self;
@@ -299,6 +300,8 @@ ipc_thread_terminate(thread_t thread)
 		return;
 	}
 
+	reply = thread->ith_rpc_reply;
+	thread->ith_rpc_reply = IP_NULL;
 	thread->ith_self = IP_NULL;
 	ith_unlock(thread);
 
@@ -310,6 +313,11 @@ ipc_thread_terminate(thread_t thread)
 		ipc_port_release_send(thread->ith_sself);
 	if (IP_VALID(thread->ith_exception))
 		ipc_port_release_send(thread->ith_exception);
+
+	/* release the reply port for kernel RPCs, as mach_msg_abort_rpc does */
+
+	if (reply != IP_NULL)
+		ipc_port_dealloc_reply(reply);
 
 	/* destroy the kernel port */
 
