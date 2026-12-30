@@ -312,10 +312,15 @@ extern unsigned int	vm_page_info(
 
 /*
  *	Macro to be used in place of pmap_enter()
+ *
+ *	The page has to be busy, or its object locked, so that
+ *	vm_object_copy_delayed() cannot miss the mapping.
  */
 
 #define PMAP_ENTER(pmap, virtual_address, page, protection, wired) \
 		MACRO_BEGIN					\
+		if (((protection) & VM_PROT_WRITE) && (page)->tabled) \
+			(page)->object->write_mapped = TRUE;	\
 		pmap_enter_page(				\
 			(pmap),					\
 			(virtual_address),			\

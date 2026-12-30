@@ -178,6 +178,11 @@ struct vm_object {
 						 * uses no page of it which it
 						 * has not made busy.
 						 */
+	boolean_t		write_mapped;	/* May a page be mapped for
+						 * writing?  PMAP_ENTER sets it
+						 * without the lock, so it is
+						 * not one of the bits above.
+						 */
 	queue_chain_t		cached_list;	/* Attachment point for the list
 						 * of objects cached as a result
 						 * of their can_persist value

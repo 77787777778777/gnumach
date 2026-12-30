@@ -290,6 +290,7 @@ void vm_object_bootstrap(void)
 		/* ignored if temporary, will be reset before
 		 * permanent object becomes ready */
 	vm_object_template.use_shared_copy = FALSE;
+	vm_object_template.write_mapped = FALSE;
 	vm_object_template.shadowed = FALSE;
 
 	vm_object_template.absent_count = 0;
@@ -1671,16 +1672,29 @@ vm_object_t vm_object_copy_delayed(
 	 *	Mark all pages of the existing object copy-on-write.
 	 *	This object may have a shadow chain below it, but
 	 *	those pages will already be marked copy-on-write.
+	 *
+	 *	There is nothing to do if no page was mapped for writing
+	 *	since this was done last.  A file is read in many small
+	 *	copies, and all of it may be in memory.
 	 */
 
 	writing = FALSE;
-	queue_iterate(&src_object->memq, p, vm_page_t, listq) {
-	    if (!p->fictitious)
-		pmap_page_protect(p->phys_addr,
-				  (VM_PROT_ALL & ~VM_PROT_WRITE &
-				   ~p->page_lock));
-	    if (p->writing)
-		writing = TRUE;
+	if (src_object->write_mapped) {
+	    src_object->write_mapped = FALSE;
+	    queue_iterate(&src_object->memq, p, vm_page_t, listq) {
+		if (!p->fictitious)
+			pmap_page_protect(p->phys_addr,
+					  (VM_PROT_ALL & ~VM_PROT_WRITE &
+					   ~p->page_lock));
+		if (p->writing)
+			writing = TRUE;
+
+		/*
+		 *	Somebody may be about to map a busy page.
+		 */
+		if (p->busy)
+			src_object->write_mapped = TRUE;
+	    }
 	}
 
 	/*
@@ -2722,6 +2736,9 @@ void vm_object_collapse(
 				    }
 				}
 			}
+
+			if (backing_object->write_mapped)
+				object->write_mapped = TRUE;
 
 			/*
 			 *	Move the pager from backing_object to object.

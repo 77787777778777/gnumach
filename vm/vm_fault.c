@@ -1495,8 +1495,10 @@ kern_return_t vm_fault(
 	 *	be entered into the physical map only after that.
 	 */
 
-	if (prot & VM_PROT_WRITE)
+	if (prot & VM_PROT_WRITE) {
 		m->writing = TRUE;
+		m->object->write_mapped = TRUE;
+	}
 
 	/*
 	 *	We must verify that the maps have not changed
@@ -1897,8 +1899,10 @@ MACRO_END
 	 *	We have to unlock the object because pmap_enter
 	 *	may cause other faults.  A copy may be made meanwhile.
 	 */
-	if (prot & VM_PROT_WRITE)
+	if (prot & VM_PROT_WRITE) {
 		m->writing = TRUE;
+		object->write_mapped = TRUE;
+	}
 	vm_object_unlock(object);
 
 	PMAP_ENTER(map->pmap, va, m, prot, TRUE);
