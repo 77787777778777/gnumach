@@ -1299,7 +1299,18 @@ void thread_setrun(
 	    if (pset->idle_count > 0) {
 		pset_idle_lock();
 		if (pset->idle_count > 0) {
-		    processor = (processor_t) queue_first(&pset->idle_queue);
+		    /*
+		     *	If this processor is idle, we are in an interrupt.
+		     *	It is awake, any other one would have to be woken.
+		     */
+		    processor = current_processor();
+		    if ((processor->state != PROCESSOR_IDLE)
+#if	MACH_HOST
+			|| (processor->processor_set != pset)
+#endif	/* MACH_HOST */
+			)
+			processor = (processor_t)
+				queue_first(&pset->idle_queue);
 		    queue_remove(&(pset->idle_queue), processor, processor_t,
 				processor_queue);
 		    pset->idle_count--;
