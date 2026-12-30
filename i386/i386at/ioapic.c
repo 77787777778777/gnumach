@@ -242,7 +242,7 @@ timer_measure_10x_apic_hz(void)
     printf("timer calibration...");
 
     /* Set APIC timer */
-    lapic->init_count.r = start;
+    lapic_write(init_count, start);
 
     /* Delay for 10 ticks (10 * 1/hz seconds) */
     set_timeout(&tmp_timer, 10);
@@ -251,11 +251,11 @@ timer_measure_10x_apic_hz(void)
     } while (!done);
 
     /* Stop APIC timer */
-    lapic->lvt_timer.r |= LAPIC_DISABLE;
+    lapic_write(lvt_timer, lapic_read(lvt_timer) | LAPIC_DISABLE);
 
     printf(" done\n");
 
-    return start - lapic->cur_count.r;
+    return start - lapic_read(cur_count);
 }
 
 void
@@ -264,8 +264,8 @@ calibrate_lapic_timer(void)
     spl_t s;
 
     /* Set one-shot timer */
-    lapic->divider_config.r = LAPIC_TIMER_DIVIDE_2;
-    lapic->lvt_timer.r = IOAPIC_INT_BASE;
+    lapic_write(divider_config, LAPIC_TIMER_DIVIDE_2);
+    lapic_write(lvt_timer, IOAPIC_INT_BASE);
 
     /* Measure number of APIC timer ticks in 10 mach ticks
      * divide by 10 because we want to know how many in 1 tick */
@@ -288,14 +288,14 @@ void
 lapic_timer_resume(void)
 {
     /* Set up counter */
-    lapic->init_count.r = calibrated_ticks;
-    lapic->divider_config.r = LAPIC_TIMER_DIVIDE_2;
+    lapic_write(init_count, calibrated_ticks);
+    lapic_write(divider_config, LAPIC_TIMER_DIVIDE_2);
 
     /* Set the timer to interrupt periodically on remapped timer GSI */
-    lapic->lvt_timer.r = IOAPIC_INT_BASE | LAPIC_TIMER_PERIODIC;
+    lapic_write(lvt_timer, IOAPIC_INT_BASE | LAPIC_TIMER_PERIODIC);
 
     /* Some buggy hardware requires this set again */
-    lapic->divider_config.r = LAPIC_TIMER_DIVIDE_2;
+    lapic_write(divider_config, LAPIC_TIMER_DIVIDE_2);
 }
 
 void
@@ -455,7 +455,7 @@ ioapic_configure(void)
     printf("IOAPIC version 0x%x\n", version);
 
     /* Disable IOAPIC interrupts and set spurious interrupt */
-    lapic->spurious_vector.r = IOAPIC_SPURIOUS_BASE;
+    lapic_write(spurious_vector, IOAPIC_SPURIOUS_BASE);
 
     union ioapic_route_entry_union entry = {{0, 0}};
 
@@ -466,7 +466,7 @@ ioapic_configure(void)
      * the IOAPIC seems to use what is actually set
      * in lapic's apic_id register.
      */
-    entry.both.dest = lapic->apic_id.r >> 24;
+    entry.both.dest = lapic_read(apic_id) >> 24;
 
     /* ISA legacy IRQs */
     for (pin = 0; pin < 14; pin++) {
