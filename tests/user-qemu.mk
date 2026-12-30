@@ -267,6 +267,7 @@ USER_TESTS := \
 	tests/test-vm-copy-unavailable \
 	tests/test-machmsg \
 	tests/test-vm-proxy \
+	tests/test-vm-cached-objects \
 	tests/test-msg-rcv-buffer \
 	tests/test-quantum-rotation \
 	tests/test-oolports \
@@ -306,6 +307,12 @@ tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 # These use up the memory.
 tests/test-vm-copy-unavailable: QEMU_OPTS += -m 512
 tests/test-vm-copy-zero: QEMU_OPTS += -m 512
+
+# Here several threads use an object while the kernel is about to free it.
+# Memory has to get short for that, which takes too long with all of it.
+tests/test-vm-cached-objects.iso: GNUMACH_ARGS += default_pset_cpus=100
+tests/test-vm-cached-objects: QEMU_OPTS += -m 512
+
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
 
