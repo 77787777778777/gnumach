@@ -271,6 +271,7 @@ USER_TESTS := \
 	tests/test-vm-copy-unavailable \
 	tests/test-machmsg \
 	tests/test-vm-proxy \
+	tests/test-vm-pager-memory \
 	tests/test-msg-rcv-buffer \
 	tests/test-quantum-rotation \
 	tests/test-oolports \
@@ -321,6 +322,7 @@ tests/test-vm-no-room: QEMU_OPTS += -m 512
 tests/test-vm-copy-no-room: QEMU_OPTS += -m 512
 tests/test-vm-out-of-memory: QEMU_OPTS += -m 512
 tests/test-vm-pager-keeps: QEMU_OPTS += -m 512
+tests/test-vm-pager-memory: QEMU_OPTS += -m 512
 
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
