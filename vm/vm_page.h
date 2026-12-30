@@ -582,6 +582,11 @@ boolean_t vm_page_balance(void);
 boolean_t vm_page_evict(boolean_t *should_wait);
 
 /*
+ * Return whether the last call of vm_page_evict has found nothing to evict.
+ */
+boolean_t vm_page_exhausted(void);
+
+/*
  * Turn active pages into inactive ones for second-chance LRU
  * approximation.
  *

@@ -4189,7 +4189,9 @@ The default memory manager calls @code{vm_default_memory_manager_room} to
 tell the kernel whether it has room for more pages.  While it has none,
 the kernel keeps those pages in memory for which the default memory
 manager would need room.  It still sends back a changed page if it knows
-that the default memory manager has an older copy.
+that the default memory manager has an older copy.  If there is not enough
+memory then, the kernel terminates the task which uses the most of it,
+except those which are essential (@code{task_set_essential}).
 
 A new default memory manager is expected to have room until it says
 otherwise.  Some pages may already be on their way when the kernel hears
