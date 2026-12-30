@@ -1277,7 +1277,7 @@ static boolean_t
 vm_page_evict_one(boolean_t external, boolean_t active, boolean_t alloc_paused)
 {
     struct vm_page *page;
-    boolean_t reclaim, double_paging;
+    boolean_t reclaim, double_paging, referenced;
     vm_object_t object;
     struct vm_page_seg *seg;
 
@@ -1399,11 +1399,19 @@ out:
      * If there is no memory object for the page, create one and hand it
      * to the default pager. First try to collapse, so we don't create
      * one unnecessarily.
+     *
+     * vm_object_collapse unlocks the object for a moment. Without a
+     * reference of ours, its last user could let it go meanwhile, and the
+     * page with it.
      */
+
+    referenced = FALSE;
 
     if (IP_VALID(memory_manager_default)) {
 
         if (!object->pager_initialized) {
+            object->ref_count++;
+            referenced = TRUE;
             vm_object_collapse(object);
         }
 
@@ -1418,6 +1426,10 @@ out:
 
     vm_pageout_page(page, FALSE, TRUE); /* flush it */
     vm_object_unlock(object);
+
+    if (referenced) {
+        vm_object_deallocate(object);
+    }
 
     if (double_paging) {
         goto restart;
