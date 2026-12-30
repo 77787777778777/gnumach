@@ -293,6 +293,7 @@ USER_TESTS := \
 	tests/test-vm-copy-write \
 	tests/test-vm-copy-zero \
 	tests/test-vm-copy-unavailable \
+	tests/test-vm-segment-full \
 	tests/test-machmsg \
 	tests/test-gsync-race \
 	tests/test-gsync-requeue \
@@ -415,6 +416,7 @@ tests/test-vm-pager-memory: QEMU_OPTS += -m 512
 tests/test-vm-cached-objects.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-vm-cached-objects: QEMU_OPTS += -m 512
 
+tests/test-vm-segment-full: QEMU_OPTS += -m 512
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
 
