@@ -410,7 +410,7 @@ tests/test-vm-pager-memory: QEMU_OPTS += -m 512
 # Here several threads use an object while the kernel is about to free it.
 # Memory has to get short for that, which takes too long with all of it.
 tests/test-vm-cached-objects.iso: GNUMACH_ARGS += default_pset_cpus=100
-tests/test-vm-cached-objects: QEMU_OPTS += -m 256
+tests/test-vm-cached-objects: QEMU_OPTS += -m 512
 
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100

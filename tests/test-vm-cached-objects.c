@@ -53,9 +53,10 @@
 
 #define SECONDS	5
 
-/* So many pages of memory are used.  An emulated machine would need minutes
-   for all it has.  */
-#define PAGES	8192
+/* So many pages of memory are used, as an emulated machine would need minutes
+   for all it has.  It has to be more than a tenth of all, as the kernel wants
+   so many to be free after a shortage.  */
+#define PAGES	16384
 
 /* How many objects there can be at a time.  There is not memory for as many.  */
 #define OBJECTS	PAGES
