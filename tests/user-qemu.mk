@@ -284,6 +284,7 @@ USER_TESTS := \
 	tests/test-idle-wakeup \
 	tests/test-low-memory \
 	tests/test-intr-port-refs \
+	tests/test-device-intr \
 	tests/test-clock-rate \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
@@ -310,6 +311,9 @@ tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 # How soon the kernel uses which memory depends on how much there is.
 tests/test-low-memory: QEMU_OPTS += -m 256
+
+# A device that interrupts when it is told to.
+tests/test-device-intr: QEMU_OPTS += -device edu
 
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
