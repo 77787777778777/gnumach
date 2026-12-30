@@ -1023,6 +1023,14 @@ vm_fault_return_t vm_fault_page(
 				vm_object_unlock(copy_object);
 				goto block_and_backoff;
 			}
+
+			/*
+			 *	It may be a page of zeros that nobody has
+			 *	written.  Without it the copy would get
+			 *	what is written here now, so it must not
+			 *	be thrown away any more.
+			 */
+			copy_m->dirty = TRUE;
 		}
 		else {
 			/*
