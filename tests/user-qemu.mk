@@ -346,6 +346,7 @@ USER_TESTS := \
 	tests/test-thread-self-state-fp \
 	tests/test-thread-wait-race \
 	tests/test-uninterruptible-aging \
+	tests/test-vm-evict-collapse \
 	tests/test-thread-abort-race \
 	tests/test-processor-sets \
 	tests/test-map-beside-compute \
@@ -436,6 +437,11 @@ tests/test-vm-cached-objects.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-vm-cached-objects: QEMU_OPTS += -m 512
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# Here a thread deallocates memory while the kernel looks for pages in it.
+# Memory has to get short for that, which takes too long with all of it.
+tests/test-vm-evict-collapse.iso: GNUMACH_ARGS += default_pset_cpus=100
+tests/test-vm-evict-collapse: QEMU_OPTS += -m 512
 
 #
 # helpers for interactive test run and debug
