@@ -1318,18 +1318,26 @@ static void
 vm_page_send(struct vm_page *page)
 {
     vm_object_t object;
+    boolean_t referenced;
 
     object = page->object;
+    referenced = FALSE;
 
     /*
      * If there is no memory object for the page, create one and hand it
      * to the default pager. First try to collapse, so we don't create
      * one unnecessarily.
+     *
+     * vm_object_collapse unlocks the object for a moment. Without a
+     * reference of ours, its last user could let it go meanwhile, and the
+     * page with it.
      */
 
     if (IP_VALID(memory_manager_default)) {
 
         if (!object->pager_initialized) {
+            object->ref_count++;
+            referenced = TRUE;
             vm_object_collapse(object);
         }
 
@@ -1344,6 +1352,10 @@ vm_page_send(struct vm_page *page)
 
     vm_pageout_page(page, FALSE, TRUE); /* flush it */
     vm_object_unlock(object);
+
+    if (referenced) {
+        vm_object_deallocate(object);
+    }
 }
 
 static boolean_t
