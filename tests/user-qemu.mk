@@ -283,6 +283,7 @@ USER_TESTS := \
 	tests/test-clock-processors \
 	tests/test-idle-wakeup \
 	tests/test-low-memory \
+	tests/test-vm-segment-full \
 	tests/test-intr-port-refs \
 	tests/test-device-intr \
 	tests/test-vm-wire-fails \
@@ -326,6 +327,7 @@ tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 # These use up the memory.
 tests/test-vm-copy-unavailable: QEMU_OPTS += -m 512
+tests/test-vm-segment-full: QEMU_OPTS += -m 512
 tests/test-vm-copy-zero: QEMU_OPTS += -m 512
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
