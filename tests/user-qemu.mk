@@ -196,6 +196,9 @@ QEMU_OPTS += -cpu core2duo-v1
 endif
 endif
 
+# A reply can wake another processor.
+tests/test-reply-handoff.iso: GNUMACH_ARGS += default_pset_cpus=100
+
 if enable_smp
 QEMU_SMP = 2
 QEMU_OPTS += -smp $(QEMU_SMP)
@@ -332,7 +335,8 @@ USER_TESTS := \
 	tests/test-default-pset-cpus-all \
 	tests/test-clock-jump \
 	tests/test-vm-fault-map-lock \
-	tests/test-clock-order
+	tests/test-clock-order \
+	tests/test-reply-handoff
 
 # The keyboard and display driver.
 if !PLATFORM_xen
