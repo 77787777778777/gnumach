@@ -273,6 +273,7 @@ USER_TESTS := \
 	tests/test-vm-copy-unavailable \
 	tests/test-machmsg \
 	tests/test-vm-proxy \
+	tests/test-vm-copy-stop \
 	tests/test-msg-rcv-buffer \
 	tests/test-quantum-rotation \
 	tests/test-oolports \
@@ -317,6 +318,8 @@ tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 # These use up the memory.
 tests/test-vm-copy-unavailable: QEMU_OPTS += -m 512
 tests/test-vm-copy-zero: QEMU_OPTS += -m 512
+# The pager of an object is a thread of the same task.
+tests/test-vm-copy-stop: QEMU_OPTS += -m 512
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
 
