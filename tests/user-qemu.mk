@@ -283,6 +283,7 @@ USER_TESTS := \
 	tests/test-write-protect \
 	tests/test-vm-partial-free \
 	tests/test-vm-fault-unmap-race \
+	tests/test-vm-copy-release \
 	tests/test-syscalls \
 	tests/test-wire-future \
 	tests/test-machmsg \
@@ -394,6 +395,7 @@ tests/test-intr-orphan: QEMU_OPTS += -nic none -device e1000e
 tests/test-intr-share: QEMU_OPTS += -nic none -device e1000e
 # Here one thread copies while another changes the map.
 tests/test-vm-copy-overwrite.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-copy-release.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-vm-page-flags.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 # The driver can acknowledge an interrupt on another processor than the one
