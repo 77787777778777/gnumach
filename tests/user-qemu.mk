@@ -315,6 +315,7 @@ USER_TESTS := \
 	tests/test-intr-level \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
+	tests/test-exception-reply-port \
 	tests/test-pte-dirty \
 	tests/test-vm-copy-shadow \
 	tests/test-thread-self-state-fp \
