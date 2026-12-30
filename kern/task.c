@@ -734,27 +734,21 @@ kern_return_t task_suspend(
 	task_unlock(task);
 
 	/*
-	 *	If the stop count was positive, the task is
-	 *	already stopped and we can exit.
-	 */
-	if (!hold) {
-		return KERN_SUCCESS;
-	}
-
-	/*
-	 *	Hold all of the threads in the task, and wait for
-	 *	them to stop.  If the current thread is within
-	 *	this task, hold it separately so that all of the
-	 *	other threads can stop first.
+	 *	Hold all of the threads in the task, and wait for them to
+	 *	stop.  A caller which finds the stop count already raised
+	 *	waits for the same: another caller is holding the task,
+	 *	but its threads may still be running.  If the current
+	 *	thread is within this task, hold it separately so that all
+	 *	of the other threads can stop first.
 	 */
 
-	if (task_hold(task) != KERN_SUCCESS)
+	if (hold && task_hold(task) != KERN_SUCCESS)
 		return KERN_FAILURE;
 
 	if (task_dowait(task, FALSE) != KERN_SUCCESS)
 		return KERN_FAILURE;
 
-	if (current_task() == task) {
+	if (hold && current_task() == task) {
 		spl_t s;
 
 		thread_hold(current_thread());
