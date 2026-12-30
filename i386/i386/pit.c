@@ -72,11 +72,18 @@ pit_prepare_sleep(int usec)
     uint64_t val = 0;
     uint8_t lsb, msb;
 
+    /*
+     * Use mode 0: the output goes high when the counter reaches zero, and
+     * stays so.  In mode 1 (one-shot) it does so as well on real hardware,
+     * but KVM has it high while counting and low afterwards, so we would
+     * wait forever if we did not look at it in time.
+     *
+     * Keep the gate low, pit_sleep() starts counting.
+     */
     val = inb(PITAUX_PORT);
-    val &= ~PITAUX_OUT2;
-    val |= PITAUX_GATE2;
+    val &= ~(PITAUX_OUT2 | PITAUX_GATE2);
     outb (PITAUX_PORT, val);
-    outb (PITCTL_PORT, PIT_C2 | PIT_LOADMODE | PIT_ONESHOTMODE);
+    outb (PITCTL_PORT, PIT_C2 | PIT_LOADMODE);
     val = (uint64_t)CLKNUM * usec / 1000000;
     lsb = val & 0xff;
     msb = val >> 8;
@@ -92,8 +99,6 @@ pit_sleep(void)
 
     /* Start counting down */
     val = inb(PITAUX_PORT);
-    val &= ~PITAUX_GATE2;
-    outb (PITAUX_PORT, val); /* Gate low */
     val |= PITAUX_GATE2;
     outb (PITAUX_PORT, val); /* Gate high */
 
