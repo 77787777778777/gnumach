@@ -277,6 +277,10 @@ USER_TESTS := \
 	tests/test-vm-pager-unreachable \
 	tests/test-vm-object-lookup \
 	tests/test-vm-pager-port-dies \
+	tests/test-vm-no-room \
+	tests/test-vm-copy-no-room \
+	tests/test-vm-out-of-memory \
+	tests/test-vm-pager-keeps \
 	tests/test-vm-fault-suspend \
 	tests/test-vm-pager-error-lock \
 	tests/test-vm-proxy-dead \
@@ -297,6 +301,8 @@ USER_TESTS := \
 	tests/test-vm-free-balance \
 	tests/test-vm-double-paging \
 	tests/test-vm-evict-collapse \
+	tests/test-vm-pager-memory \
+	tests/test-vm-cached-objects \
 	tests/test-msg-rcv-buffer \
 	tests/test-quantum-rotation \
 	tests/test-thread-run-time \
@@ -390,6 +396,21 @@ tests/test-vm-double-paging: QEMU_OPTS += -m 512
 # Memory has to get short for that, which takes too long with all of it.
 tests/test-vm-evict-collapse.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-vm-evict-collapse: QEMU_OPTS += -m 512
+# In these, a task uses all memory while another one watches it.
+tests/test-vm-no-room.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-out-of-memory.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-pager-keeps.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# These use up all memory, which takes long where the processor is emulated.
+tests/test-vm-no-room: QEMU_OPTS += -m 512
+tests/test-vm-copy-no-room: QEMU_OPTS += -m 512
+tests/test-vm-out-of-memory: QEMU_OPTS += -m 512
+tests/test-vm-pager-keeps: QEMU_OPTS += -m 512
+tests/test-vm-pager-memory: QEMU_OPTS += -m 512
+# Here several threads use an object while the kernel is about to free it.
+# Memory has to get short for that, which takes too long with all of it.
+tests/test-vm-cached-objects.iso: GNUMACH_ARGS += default_pset_cpus=100
+tests/test-vm-cached-objects: QEMU_OPTS += -m 256
 
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
