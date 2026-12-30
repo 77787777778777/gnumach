@@ -748,9 +748,7 @@ mach_msg_trap(
 		 *	rcv_mqueue is locked, rcv_object holds a ref,
 		 *	if rcv_object is a port it isn't in a port set
 		 *
-		 *	Note that if simple locking is turned off,
-		 *	then we could have dest_mqueue == rcv_mqueue
-		 *	and not abort when we try to lock dest_mqueue.
+		 *	Note that we could have dest_mqueue == rcv_mqueue.
 		 */
 
 		assert(ip_active(dest_port));
@@ -775,7 +773,15 @@ mach_msg_trap(
 			dest_mqueue = &dest_pset->ips_messages;
 	    }
 
-		if (!imq_lock_try(dest_mqueue)) {
+		/*
+		 *	If both are the same queue, the receiver would not be
+		 *	the first thread in it any more once we have joined
+		 *	it.  Trying to lock the queue twice does not find that
+		 *	out if simple locking is turned off.
+		 */
+
+		if ((dest_mqueue == rcv_mqueue) ||
+		    !imq_lock_try(dest_mqueue)) {
 		    abort_send_receive:
 			ip_unlock(dest_port);
 			imq_unlock(rcv_mqueue);
