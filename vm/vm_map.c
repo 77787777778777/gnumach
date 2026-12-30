@@ -2075,26 +2075,26 @@ static void vm_map_entry_release_pages(
 		return;
 
 	/*
-	 *	If this object has no pager and nobody else
-	 *	can see the pages of this entry, we can
-	 *	release them now.  That is so if our reference
-	 *	is the only one, or if the other references
-	 *	map other parts of the object.  A fault or a
-	 *	pageout in progress holds busy pages.
+	 *	If this object has no pager and the other
+	 *	references map other parts of it, nobody else
+	 *	can see the pages of this entry, and we can
+	 *	release them now.  A fault or a pageout in
+	 *	progress holds busy pages, and another may be
+	 *	using a page.
+	 *
+	 *	This is never done to a copy object.  Without
+	 *	pages it would look as if the original had not
+	 *	changed since the copy was made, and
+	 *	vm_object_copy_delayed could still use it for
+	 *	another copy.
 	 */
 	vm_object_lock(object);
-	if ((!object->pager_created) &&
-	    (object->paging_in_progress == 0)) {
-		if (object->ref_count == 1)
-			vm_object_page_remove(object,
-				offset,
-				offset + size);
-		else if (object->mapped_once)
-			/* Another may be using a page.  */
-			vm_object_page_remove_idle(object,
-				offset,
-				offset + size);
-	}
+	if (object->mapped_once &&
+	    (!object->pager_created) &&
+	    (object->paging_in_progress == 0))
+		vm_object_page_remove_idle(object,
+			offset,
+			offset + size);
 	vm_object_unlock(object);
 }
 
