@@ -371,6 +371,10 @@ fix_apic_id_mask(void)
     apic_id_mask = 0xff;
 }
 
+/* Whether the IOAPICs have an EOI register.  Set by ioapic_configure before
+ * the first local APIC is set up. */
+int has_irq_specific_eoi = 0;
+
 void
 lapic_setup(void)
 {
@@ -402,10 +406,13 @@ lapic_setup(void)
     dummy = lapic->task_pri.r;
     lapic->task_pri.r = 0;
 
-    /* Enable LAPIC to send or recieve IPI/SIPIs */
+    /* Enable LAPIC to send or recieve IPI/SIPIs.  If the IOAPICs have no
+     * EOI register, the EOI of a level-triggered interrupt has to go on
+     * to them from here, see ioapic_irq_eoi. */
     dummy = lapic->spurious_vector.r;
     lapic->spurious_vector.r = IOAPIC_SPURIOUS_BASE
-			     | LAPIC_ENABLE_DIRECTED_EOI;
+			     | (has_irq_specific_eoi
+				? LAPIC_ENABLE_DIRECTED_EOI : 0);
 
     lapic->error_status.r = 0;
 
