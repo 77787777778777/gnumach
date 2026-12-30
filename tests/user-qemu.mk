@@ -411,6 +411,9 @@ tests/test-com-output: QEMU_OPTS += -serial null
 # Here the two threads of a task have to run at the same time.
 tests/test-task-end-held.iso: GNUMACH_ARGS += default_pset_cpus=100
 
+# This uses up all memory, which takes long where the processor is emulated.
+tests/test-vm-pager-dead: QEMU_OPTS += -m 512
+
 #
 # helpers for interactive test run and debug
 #
