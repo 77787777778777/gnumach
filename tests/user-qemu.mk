@@ -230,6 +230,9 @@ tests/test-%.iso: tests/module-% $(GNUMACH) $(srcdir)/tests/grub.cfg.single.temp
 	rm -rf $(builddir)/tests/isofiles-$*
 endif
 
+# All processors are idle in it.
+tests/test-wakeup-processor.iso: GNUMACH_ARGS += default_pset_cpus=100
+
 # Seconds after which a test counts as hung.
 TEST_TIME_LIMIT = 120
 # Many rounds on every processor take long without KVM, longer on a busy host.
@@ -255,6 +258,7 @@ clean-test-%:
 
 
 USER_TESTS := \
+	tests/test-wakeup-processor \
 	tests/test-hello \
 	tests/test-mach_host \
 	tests/test-gsync \
