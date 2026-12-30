@@ -285,6 +285,7 @@ USER_TESTS := \
 	tests/test-quantum-rotation \
 	tests/test-suspend-scan \
 	tests/test-oolports \
+	tests/test-vm-copy-write \
 	tests/test-msg-dead-right \
 	tests/test-msg-same-queue \
 	tests/test-task \
@@ -333,6 +334,9 @@ tests/test-default-pset-cpus: QEMU_SMP = 4
 tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# A thread writes while another one makes a copy.
+tests/test-vm-copy-write.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 # Here one thread copies while another changes the map.
 tests/test-vm-copy-overwrite.iso: GNUMACH_ARGS += default_pset_cpus=2
