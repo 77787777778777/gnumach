@@ -142,6 +142,8 @@ int	vm_page_wire_count;
  */
 int	vm_page_laundry_count = 0;
 int	vm_page_external_laundry_count = 0;
+unsigned int	vm_page_external_held_count = 0;
+unsigned int	vm_page_nr_standstill = 0;
 
 
 /*
@@ -858,6 +860,8 @@ void vm_page_release(
 		panic("vm_page_release");
 	mem->free = TRUE;
 	vm_page_free_pa(mem, 0);
+	if (laundry || external_laundry)
+		vm_page_nr_standstill = 0;
 	if (laundry) {
 		vm_page_laundry_count--;
 
@@ -866,6 +870,7 @@ void vm_page_release(
 		}
 	}
 	if (external_laundry) {
+		vm_page_external_held_count--;
 
 		/*
 		 *	If vm_page_external_laundry_count is negative,
