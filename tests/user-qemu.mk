@@ -305,6 +305,7 @@ USER_TESTS := \
 	tests/test-vm-copy-unavailable \
 	tests/test-vm-copy-overwrite \
 	tests/test-machmsg \
+	tests/test-terminate-copyin \
 	tests/test-vm-proxy \
 	tests/test-msg-rcv-buffer \
 	tests/test-vm-copy-release \
