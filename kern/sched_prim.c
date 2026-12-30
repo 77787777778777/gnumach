@@ -1366,6 +1366,7 @@ void thread_setrun(
 	    }
 #endif	/* HW_FOOTPRINT */
 
+dispatch:
 	    if (pset->idle_count > 0) {
 		pset_idle_lock();
 		if (pset->idle_count > 0) {
@@ -1383,6 +1384,22 @@ void thread_setrun(
 	    }
 	    rq = &(pset->runq);
 	    run_queue_enqueue(rq,th);
+
+	    /*
+	     *	A processor may have become idle since idle_count was
+	     *	looked at above, and may have looked at the run queue
+	     *	before the thread was in it.  Then it sleeps until its
+	     *	next interrupt while the thread waits for a processor.
+	     *	With tickless idle that can take for ever.  Either this
+	     *	sees that it is idle, or it sees the thread.
+	     *
+	     *	If nobody has taken the thread yet, take it back and
+	     *	give it to the idle processor.
+	     */
+	    __sync_synchronize();
+	    if (pset->idle_count > 0 && rem_runq(th) != RUN_QUEUE_NULL)
+		goto dispatch;
+
 	    /*
 	     * Preempt check
 	     */
@@ -1487,12 +1504,12 @@ void set_pri(
 
 	rq = rem_runq(th);
 	th->sched_pri = pri;
-	if (rq != RUN_QUEUE_NULL) {
-	    if (resched)
-		thread_setrun(th, TRUE);
-	    else
-		run_queue_enqueue(rq, th);
-	}
+	/*
+	 *	Not just back into the run queue: a processor which looked
+	 *	at it in between may be idle now.
+	 */
+	if (rq != RUN_QUEUE_NULL)
+	    thread_setrun(th, resched);
 }
 
 /*
@@ -1685,6 +1702,14 @@ thread_t choose_pset_thread(
 	    pset->idle_count++;
 	}
 	pset_idle_unlock();
+
+#if	NCPUS > 1
+	/*
+	 *	The idle thread looks at the run queue again.  See the
+	 *	unbound case in thread_setrun.
+	 */
+	__sync_synchronize();
+#endif	/* NCPUS > 1 */
 
 	return myprocessor->idle_thread;
 }
