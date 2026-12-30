@@ -303,6 +303,7 @@ USER_TESTS := \
 	tests/test-vm-evict-collapse \
 	tests/test-vm-pager-memory \
 	tests/test-vm-cached-objects \
+	tests/test-vm-copy-shared \
 	tests/test-msg-rcv-buffer \
 	tests/test-quantum-rotation \
 	tests/test-thread-run-time \
