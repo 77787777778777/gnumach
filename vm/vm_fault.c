@@ -1010,6 +1010,18 @@ vm_fault_return_t vm_fault_page(
 		 */
 		copy_offset = first_offset - copy_object->shadow_offset;
 		copy_m = vm_page_lookup(copy_object, copy_offset);
+		if (copy_m != VM_PAGE_NULL && !copy_m->busy && copy_m->absent) {
+			/*
+			 *	The pager of the copy has no such page, and
+			 *	the thread that asked for it has not seen
+			 *	the answer yet.  It would go on to the page
+			 *	that is written here now, so give the copy
+			 *	a page of its own.  That thread looks for
+			 *	the page again anyway.
+			 */
+			VM_PAGE_FREE(copy_m);
+			copy_m = VM_PAGE_NULL;
+		}
 		if (copy_m != VM_PAGE_NULL) {
 			if (copy_m->busy) {
 				/*
