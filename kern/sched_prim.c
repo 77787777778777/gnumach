@@ -1440,12 +1440,12 @@ void set_pri(
 
 	rq = rem_runq(th);
 	th->sched_pri = pri;
-	if (rq != RUN_QUEUE_NULL) {
-	    if (resched)
-		thread_setrun(th, TRUE);
-	    else
-		run_queue_enqueue(rq, th);
-	}
+	/*
+	 *	Not just back into the run queue: a processor which looked
+	 *	at it in between may be idle now.
+	 */
+	if (rq != RUN_QUEUE_NULL)
+	    thread_setrun(th, resched);
 }
 
 /*
