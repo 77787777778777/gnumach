@@ -80,6 +80,7 @@ struct timeout {
 	uint64_t	t_deadline;	/* nanoseconds since boot before which it
 					   does not expire, 0: at t_time */
 	unsigned char	set;		/* active | pending | allocated from pool */
+	unsigned int	running;	/* callbacks using this private timer */
 };
 
 typedef	struct timeout	timeout_data_t;
@@ -102,6 +103,7 @@ extern void set_timeout(
    timeout_t t,
    unsigned int interval);
 extern boolean_t reset_timeout(timeout_t t);
+extern void drain_timeout(timeout_t t);
 
 /* Timeouts which are given in milliseconds: they expire at the first
    tick at or after their time.  */

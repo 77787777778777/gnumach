@@ -333,7 +333,8 @@ USER_TESTS := \
 	tests/test-clock-order \
 	tests/test-timeout \
 	tests/test-intr-orphan \
-	tests/test-intr-share
+	tests/test-intr-share \
+	tests/test-timeout-thread-end
 
 # The keyboard and display driver.
 if !PLATFORM_xen
