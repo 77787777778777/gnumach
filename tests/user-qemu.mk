@@ -294,6 +294,7 @@ USER_TESTS := \
 	tests/test-thread-self-state-fp \
 	tests/test-thread-wait-race \
 	tests/test-uninterruptible-aging \
+	tests/test-vm-double-paging \
 	tests/test-thread-abort-race \
 	tests/test-processor-sets \
 	tests/test-default-pset-cpus \
@@ -329,6 +330,11 @@ tests/test-vm-copy-unavailable: QEMU_OPTS += -m 512
 tests/test-vm-copy-zero: QEMU_OPTS += -m 512
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# Here a pager and the kernel use the same page on two processors.  Memory has
+# to get short for that, which takes too long with all of it.
+tests/test-vm-double-paging.iso: GNUMACH_ARGS += default_pset_cpus=100
+tests/test-vm-double-paging: QEMU_OPTS += -m 512
 
 #
 # helpers for interactive test run and debug
