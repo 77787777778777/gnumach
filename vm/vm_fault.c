@@ -1462,6 +1462,15 @@ kern_return_t vm_fault(
 	MACRO_END
 
 	/*
+	 *	A copy of the object that is made while it is unlocked
+	 *	below takes away the permission to write, but that may
+	 *	be entered into the physical map only after that.
+	 */
+
+	if (prot & VM_PROT_WRITE)
+		m->writing = TRUE;
+
+	/*
 	 *	We must verify that the maps have not changed
 	 *	since our last lookup.
 	 */
@@ -1858,8 +1867,10 @@ MACRO_END
 	/*
 	 *	Put this page into the physical map.
 	 *	We have to unlock the object because pmap_enter
-	 *	may cause other faults.
+	 *	may cause other faults.  A copy may be made meanwhile.
 	 */
+	if (prot & VM_PROT_WRITE)
+		m->writing = TRUE;
 	vm_object_unlock(object);
 
 	PMAP_ENTER(map->pmap, va, m, prot, TRUE);

@@ -286,6 +286,7 @@ USER_TESTS := \
 	tests/test-vm-copy-release \
 	tests/test-syscalls \
 	tests/test-wire-future \
+	tests/test-vm-copy-write \
 	tests/test-machmsg \
 	tests/test-gsync-race \
 	tests/test-gsync-requeue \
@@ -368,6 +369,8 @@ tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 # Threads on two processors use the same bucket of gsync.
 tests/test-gsync-contention.iso: GNUMACH_ARGS += default_pset_cpus=2
+# A thread writes while another one makes a copy.
+tests/test-vm-copy-write.iso: GNUMACH_ARGS += default_pset_cpus=2
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
 
