@@ -280,6 +280,7 @@ USER_TESTS := \
 	tests/test-msg-same-queue \
 	tests/test-task \
 	tests/test-threads \
+	tests/test-suspend-twice \
 	tests/test-clock-processors \
 	tests/test-idle-wakeup \
 	tests/test-low-memory \
