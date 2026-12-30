@@ -375,6 +375,14 @@ static void vm_object_cache_remove(
 void vm_object_collect(
 	vm_object_t	object)
 {
+	/*
+	 *	Nobody has a reference to the object, but it can still be
+	 *	looked up.  Whoever does that and lets it go again
+	 *	terminates it, as it has no pages.  Make them wait for us
+	 *	before they free it.
+	 */
+
+	vm_object_paging_begin(object);
 	vm_object_unlock(object);
 
 	/*
@@ -383,13 +391,15 @@ void vm_object_collect(
 
 	vm_object_cache_lock();
 	vm_object_lock(object);
+	vm_object_paging_end(object);
 
 	/*
 	 *	If the object was referenced while the lock was
-	 *	dropped, cancel the termination.
+	 *	dropped, or somebody else terminates it already,
+	 *	cancel the termination.
 	 */
 
-	if (!vm_object_collectable(object)) {
+	if (!object->alive || !vm_object_collectable(object)) {
 		vm_object_unlock(object);
 		vm_object_cache_unlock();
 		return;
