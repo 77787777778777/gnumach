@@ -319,6 +319,10 @@ USER_TESTS := \
 	tests/test-pte-dirty \
 	tests/test-vm-page-flags \
 	tests/test-thread-self-state-fp \
+	tests/test-vm-no-room \
+	tests/test-vm-copy-no-room \
+	tests/test-vm-out-of-memory \
+	tests/test-vm-pager-keeps \
 	tests/test-thread-wait-race \
 	tests/test-uninterruptible-aging \
 	tests/test-thread-abort-race \
@@ -381,6 +385,17 @@ tests/test-vm-copy-unavailable: QEMU_OPTS += -m 512
 tests/test-vm-copy-zero: QEMU_OPTS += -m 512
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# In these, a task uses all memory while another one watches it.
+tests/test-vm-no-room.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-out-of-memory.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-pager-keeps.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# These use up all memory, which takes long where the processor is emulated.
+tests/test-vm-no-room: QEMU_OPTS += -m 512
+tests/test-vm-copy-no-room: QEMU_OPTS += -m 512
+tests/test-vm-out-of-memory: QEMU_OPTS += -m 512
+tests/test-vm-pager-keeps: QEMU_OPTS += -m 512
 
 #
 # helpers for interactive test run and debug
