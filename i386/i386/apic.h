@@ -266,6 +266,7 @@ void apic_generate_cpu_id_lut(void);
 int apic_get_total_gsis(void);
 void picdisable(void);
 void lapic_eoi(void);
+extern int has_irq_specific_eoi;
 /* On IOAPICs without specific EOI, the EOI workaround rewrites the route
    entry and must not unmask a pin whose disable count is still held: a
    level line that stays asserted would re-fire straight out of the EOI.

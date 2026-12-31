@@ -31,7 +31,7 @@ void smp_remote_ast(int cpu);
 void smp_pmap_update(int cpu);
 void smp_io_perm_update(int cpu);
 void lapic_error_interrupt(void);
-void smp_timeout_check(unsigned logical_id);
+void smp_timeout_check(int cpu);
 int smp_startup_cpus(unsigned bsp_apic_id, phys_addr_t start_eip);
 
 /* Bound startup and IPI waits so a failed target cannot wedge the sender. */

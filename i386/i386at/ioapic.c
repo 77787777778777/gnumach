@@ -36,7 +36,6 @@
 #include <kern/lock.h>
 #include <device/irq_status.h>
 
-static int has_irq_specific_eoi = 0;
 int timer_pin;
 int pic_mode = ACPI_PICMODE_APIC;
 
@@ -180,17 +179,6 @@ ioapic_write(uint8_t id, uint8_t reg, uint32_t value)
     ioapic->window.r = value;
 }
 
-static void
-ioapic_read_entry(int apic, int pin, struct ioapic_route_entry *e)
-{
-    union ioapic_route_entry_union entry;
-
-    entry.lo = ioapic_read(apic, APIC_IO_REDIR_LOW(pin));
-    entry.hi = ioapic_read(apic, APIC_IO_REDIR_HIGH(pin));
-
-    *e = entry.both;
-}
-
 /* Write the high word first because mask bit is in low word */
 static void
 ioapic_write_entry(int apic, int pin, struct ioapic_route_entry e)
@@ -202,16 +190,20 @@ ioapic_write_entry(int apic, int pin, struct ioapic_route_entry e)
     ioapic_write(apic, APIC_IO_REDIR_LOW(pin), entry.lo);
 }
 
-/* When toggling the interrupt via mask, write low word only */
+/* When toggling the interrupt via mask, read and write the low word only,
+ * and select it once: each access is slow, and in a virtual machine it is a
+ * trip to the host */
 static void
 ioapic_toggle_entry(int apic, int pin, int mask)
 {
+    volatile ApicIoUnit *ioapic = apic_get_ioapic(apic)->ioapic;
     union ioapic_route_entry_union entry;
 
     spl_t s = simple_lock_irq(&ioapic_lock);
-    ioapic_read_entry(apic, pin, &entry.both);
+    ioapic->select.r = APIC_IO_REDIR_LOW(pin);
+    entry.lo = ioapic->window.r;
     entry.both.mask = mask & 0x1;
-    ioapic_write(apic, APIC_IO_REDIR_LOW(pin), entry.lo);
+    ioapic->window.r = entry.lo;
     simple_unlock_irq(s, &ioapic_lock);
 }
 
@@ -307,7 +299,7 @@ calibrate_lapic_timer(void)
         splx(s);
 
         if (lapic_timer_rate != 0) {
-            lapic->lvt_timer.r = CALL_TIMEOUT_CHECK;
+            lapic_write(lvt_timer, CALL_TIMEOUT_CHECK);
             fine_timer_arm = lapic_timer_oneshot;
         }
     }
@@ -378,60 +370,79 @@ ioapic_toggle(int pin, int mask)
     ioapic_toggle_entry(apic, local_pin, mask);
 }
 
-void
-ioapic_irq_eoi(int pin)
+/* Tell an IOAPIC which has no EOI register the end of a level-triggered
+ * interrupt which the local APIC has taken for an edge-triggered one, and for
+ * which its own EOI therefore does not go to the IOAPIC.  Without that the
+ * pin would never interrupt again. */
+static void
+ioapic_simulate_eoi(int pin)
 {
+    volatile ApicIoUnit *ioapic;
     union ioapic_route_entry_union oldentry, entry;
     int apic, local_pin;
 
     apic = ioapic_find_apic(pin, &local_pin);
     if (apic < 0) {
         printf("ioapic_irq_eoi: pin %d not handled by any IOAPIC\n", pin);
-        lapic_eoi();
         return;
     }
 
-    if (pin == 0)
-        goto skip_specific_eoi;
-
+    ioapic = apic_get_ioapic(apic)->ioapic;
     spl_t s = simple_lock_irq(&ioapic_lock);
 
-    if (!has_irq_specific_eoi) {
-      // XXX Linux conditions on trigger mode: if (irqinfo[pin].trigger) {
-        /* Workaround for old IOAPICs with no specific EOI */
+    /* Mask the pin and change to edge triggered */
+    ioapic->select.r = APIC_IO_REDIR_LOW(local_pin);
+    entry.lo = ioapic->window.r;
+    oldentry = entry;
+    entry.both.mask = IOAPIC_MASK_DISABLED;
+    entry.both.trigger = IOAPIC_EDGE_TRIGGERED;
+    ioapic->window.r = entry.lo;
 
-        /* Mask the pin and change to edge triggered */
-        ioapic_read_entry(apic, local_pin, &entry.both);
-        oldentry = entry;
-        entry.both.mask = IOAPIC_MASK_DISABLED;
-        entry.both.trigger = IOAPIC_EDGE_TRIGGERED;
-        ioapic_write_entry(apic, local_pin, entry.both);
-
-        /* Restore level entry, keeping the pin masked while the per-irq
-         * disable nesting count (i386/i386/irq.c) is held: the shared
-         * irq masking keeps the line masked until every alive entry
-         * acknowledged, and a level line that is still asserted re-fires
-         * straight out of this EOI when the restore leaves the pin
-         * unmasked. The cpu then livelocks in the interrupt path before
-         * any thread can run.
-         *
-         * This has to look at the count while it holds ioapic_lock.  The
-         * driver can acknowledge the interrupt on another processor at
-         * any time, and with an older count this would mask the pin
-         * again after that has unmasked it, for good. */
-        if (irq_disable_count_held (pin))
-            oldentry.both.mask = IOAPIC_MASK_DISABLED;
-        ioapic_write_entry(apic, local_pin, oldentry.both);
-      //}
-    } else {
-        volatile ApicIoUnit *ioapic = apic_get_ioapic(apic)->ioapic;
-        ioapic->eoi.r = irqinfo[pin].vector;
-    }
+    /* Restore level entry, keeping the pin masked while the per-irq
+     * disable nesting count (i386/i386/irq.c) is held: the shared
+     * irq masking keeps the line masked until every alive entry
+     * acknowledged, and a level line that is still asserted re-fires
+     * straight out of this EOI when the restore leaves the pin
+     * unmasked. The cpu then livelocks in the interrupt path before
+     * any thread can run.
+     *
+     * This has to look at the count while it holds ioapic_lock.  The
+     * driver can acknowledge the interrupt on another processor at
+     * any time, and with an older count this would mask the pin
+     * again after that has unmasked it, for good. */
+    if (irq_disable_count_held (pin))
+        oldentry.both.mask = IOAPIC_MASK_DISABLED;
+    ioapic->window.r = oldentry.lo;
 
     simple_unlock_irq(s, &ioapic_lock);
+}
 
-skip_specific_eoi:
+void
+ioapic_irq_eoi(int pin)
+{
+    boolean_t level = (irqinfo[pin].trigger == IOAPIC_LEVEL_TRIGGERED);
+    boolean_t simulate = FALSE;
+
+    if (level && has_irq_specific_eoi) {
+        int local_pin;
+        int apic = ioapic_find_apic(pin, &local_pin);
+
+        if (apic >= 0)
+            apic_get_ioapic(apic)->ioapic->eoi.r = irqinfo[pin].vector;
+    } else if (level) {
+        /* The EOI of the local APIC goes on to the IOAPIC if it has taken
+         * the interrupt for a level-triggered one, and nothing else is
+         * needed then.  It notes that for each vector.  Look before the
+         * EOI, after which the next interrupt can change it. */
+        int vector = irqinfo[pin].vector;
+
+        simulate = !((lapic_read(tmr[vector / 32]) >> (vector % 32)) & 1);
+    }
+
     lapic_eoi ();
+
+    if (simulate)
+        ioapic_simulate_eoi (pin);
 }
 
 static unsigned int

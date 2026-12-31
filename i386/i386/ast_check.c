@@ -66,7 +66,7 @@ void cause_ast_check(const processor_t processor)
  */
 void cause_timeout_check(void)
 {
-    smp_timeout_check(APIC_LOGICAL_ID(master_cpu));
+    smp_timeout_check(master_cpu);
 }
 
 #endif	/* NCPUS > 1 */

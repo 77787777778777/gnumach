@@ -335,6 +335,7 @@ USER_TESTS := \
 	tests/test-idle-wakeup \
 	tests/test-low-memory \
 	tests/test-intr-port-refs \
+	tests/test-device-intr \
 	tests/test-clock-rate \
 	tests/test-thread-switch \
 	tests/test-intr-level \
@@ -400,9 +401,9 @@ tests/test-vm-copy-write.iso: GNUMACH_ARGS += default_pset_cpus=2
 # How soon the kernel uses which memory depends on how much there is.
 tests/test-low-memory: QEMU_OPTS += -m 256
 
-# In these, two threads use the same port at a time.
-tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
-tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+# A device that interrupts when it is told to.
+tests/test-device-intr: QEMU_OPTS += -device edu
+
 # These use up the memory.
 tests/test-vm-copy-unavailable: QEMU_OPTS += -m 512
 tests/test-vm-copy-zero: QEMU_OPTS += -m 512
@@ -437,19 +438,14 @@ tests/test-vm-copy-stop: QEMU_OPTS += -m 512
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
 
-# In these, two threads use the same port or the same tasks at a time.
-# How soon the kernel uses which memory depends on how much there is.
-tests/test-low-memory: QEMU_OPTS += -m 256
-
 # With much more memory an i686 kernel has another segment, and the pageout
 # daemon can rest as soon as it has moved pages from there.
 tests/test-vm-page-flags: QEMU_OPTS += -m 512
 
-# In these, two threads use the same port or the same pages at a time.
 # In this one, two threads touch the same page at a time.
 tests/test-vm-fault-wakeup.iso: GNUMACH_ARGS += default_pset_cpus=2
 
-# In these, two threads use the same port at a time.
+# In these, two threads use the same port or the same tasks at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-vm-object-lookup.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-vm-pager-port-dies.iso: GNUMACH_ARGS += default_pset_cpus=2
