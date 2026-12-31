@@ -373,6 +373,7 @@ tests/test-device-intr: QEMU_OPTS += -device edu
 # read it, and the emulated machine is slow.
 tests/test-vm-wire-fails: QEMU_OPTS += -m 512
 tests/test-vm-wire-fails: TEST_TIME_LIMIT = 300
+tests/test-vm-wire-fails.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
