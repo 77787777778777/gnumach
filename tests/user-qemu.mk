@@ -305,6 +305,7 @@ USER_TESTS := \
 	tests/test-vm-pager-memory \
 	tests/test-vm-cached-objects \
 	tests/test-vm-copy-shared \
+	tests/test-vm-copy-stop \
 	tests/test-msg-rcv-buffer \
 	tests/test-quantum-rotation \
 	tests/test-thread-run-time \
@@ -421,6 +422,8 @@ tests/test-vm-cached-objects.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-vm-cached-objects: QEMU_OPTS += -m 512
 
 tests/test-vm-segment-full: QEMU_OPTS += -m 512
+# The pager of an object is a thread of the same task.
+tests/test-vm-copy-stop: QEMU_OPTS += -m 512
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
 
