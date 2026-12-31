@@ -285,6 +285,7 @@ USER_TESTS := \
 	tests/test-low-memory \
 	tests/test-intr-port-refs \
 	tests/test-device-intr \
+	tests/test-vm-wire-fails \
 	tests/test-clock-rate \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
@@ -314,6 +315,11 @@ tests/test-low-memory: QEMU_OPTS += -m 256
 
 # A device that interrupts when it is told to.
 tests/test-device-intr: QEMU_OPTS += -device edu
+
+# This one wires a region again and again for two seconds while two threads
+# read it, and the emulated machine is slow.
+tests/test-vm-wire-fails: QEMU_OPTS += -m 512
+tests/test-vm-wire-fails: TEST_TIME_LIMIT = 300
 
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
