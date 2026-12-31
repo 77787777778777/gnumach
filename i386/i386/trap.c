@@ -308,6 +308,31 @@ dump_ss(regs);
 			    break;
 			}
 		    }
+
+		    /*
+		     * The fault was interrupted for a thread which is being
+		     * terminated: task_terminate and thread_terminate make the
+		     * thread inactive, and a thread ending itself sets
+		     * AST_TERMINATE.  It must not try the access again and
+		     * wait for its page again for ever: take the recovery
+		     * address, if there is one, as a failed fault does.  An
+		     * abort sets AST_HALT and leaves the thread active, so a
+		     * copy which is only aborted waits on for its page.
+		     */
+		    if (thread != NULL
+			&& (!thread->active || (thread->ast & AST_TERMINATE))) {
+			for (rp = recover_table; rp < recover_table_end; rp++) {
+			    if (regs->eip == rp->fault_addr) {
+				regs->eip = rp->recover_addr;
+				return;
+			    }
+			}
+			if (thread->recover) {
+			    regs->eip = thread->recover;
+			    thread->recover = 0;
+			    return;
+			}
+		    }
 		    return;
 		}
 

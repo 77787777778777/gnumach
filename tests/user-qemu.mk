@@ -298,6 +298,7 @@ USER_TESTS := \
 	tests/test-gsync-race \
 	tests/test-gsync-requeue \
 	tests/test-receive-race \
+	tests/test-terminate-copyin \
 	tests/test-vm-proxy \
 	tests/test-vm-free-balance \
 	tests/test-vm-double-paging \
