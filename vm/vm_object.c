@@ -300,6 +300,7 @@ void vm_object_bootstrap(void)
 	vm_object_template.can_persist = FALSE;
 	vm_object_template.cached = FALSE;
 	vm_object_template.internal = TRUE;
+	vm_object_template.default_managed = FALSE;
 	vm_object_template.temporary = TRUE;
 	vm_object_template.alive = TRUE;
 	vm_object_template.lock_in_progress = FALSE;
@@ -2233,6 +2234,8 @@ restart:
 			/* the object is external and not temporary */
 			object->internal = FALSE;
 			object->temporary = FALSE;
+			object->default_managed =
+				memory_manager_default_port(pager);
 
 			assert(object->resident_page_count == 0);
 			vm_object_external_count++;
