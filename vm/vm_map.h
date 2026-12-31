@@ -384,6 +384,8 @@ void vm_map_lock(struct vm_map *map);
 void vm_map_unlock(struct vm_map *map);
 
 #define vm_map_lock_read(map)	lock_read(&(map)->lock)
+#define vm_map_lock_try_read(map) \
+		lock_try_read(&(map)->lock)
 #define vm_map_unlock_read(map)	lock_read_done(&(map)->lock)
 #define vm_map_lock_write_to_read(map) \
 		lock_write_to_read(&(map)->lock)

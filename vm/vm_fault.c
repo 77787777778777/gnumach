@@ -1484,53 +1484,22 @@ kern_return_t vm_fault(
 	/*
 	 *	We must verify that the maps have not changed
 	 *	since our last lookup.
+	 *
+	 *	If the map has changed, or if somebody else has it
+	 *	locked, give the page back and start again.  Never
+	 *	wait for the map while the page is busy: see
+	 *	vm_map_verify.  The page stays in memory, so the
+	 *	next attempt finds it there.
 	 */
 
 	old_copy_object = m->object->copy;
 
 	vm_object_unlock(m->object);
-	while (!vm_map_verify(map, &version)) {
-		vm_object_t	retry_object;
-		vm_offset_t	retry_offset;
-		vm_prot_t	retry_prot;
-
-		/*
-		 *	To avoid trying to write_lock the map while another
-		 *	thread has it read_locked (in vm_map_pageable), we
-		 *	do not try for write permission.  If the page is
-		 *	still writable, we will get write permission.  If it
-		 *	is not, or has been marked needs_copy, we enter the
-		 *	mapping without write permission, and will merely
-		 *	take another fault.
-		 */
-		kr = vm_map_lookup(&map, vaddr,
-				   fault_type & ~VM_PROT_WRITE, FALSE, &version,
-				   &retry_object, &retry_offset, &retry_prot,
-				   &wired);
-
-		if (kr != KERN_SUCCESS) {
-			vm_object_lock(m->object);
-			RELEASE_PAGE(m);
-			UNLOCK_AND_DEALLOCATE;
-			goto done;
-		}
-
-		vm_object_unlock(retry_object);
+	if (!vm_map_verify(map, &version)) {
 		vm_object_lock(m->object);
-
-		if ((retry_object != object) ||
-		    (retry_offset != offset)) {
-			RELEASE_PAGE(m);
-			UNLOCK_AND_DEALLOCATE;
-			goto RetryFault;
-		}
-
-		/*
-		 *	Check whether the protection has changed or the object
-		 *	has been copied while we left the map unlocked.
-		 */
-		prot &= retry_prot;
-		vm_object_unlock(m->object);
+		RELEASE_PAGE(m);
+		UNLOCK_AND_DEALLOCATE;
+		goto RetryFault;
 	}
 	vm_object_lock(m->object);
 
@@ -2000,6 +1969,7 @@ kern_return_t	vm_fault_copy(
 
 	vm_size_t		amount_done;
 	vm_object_t		old_copy_object;
+	boolean_t		changed;
 
 #define	RETURN(x)					\
 	MACRO_BEGIN					\
@@ -2099,20 +2069,32 @@ kern_return_t	vm_fault_copy(
 
 		if (!vm_map_verify(dst_map, dst_version)) {
 
-		 BailOut: ;
-
 			if (src_page != VM_PAGE_NULL)
 				vm_fault_copy_cleanup(src_page, src_top_page);
 			vm_fault_copy_cleanup(dst_page, dst_top_page);
-			break;
-		}
 
+			/*
+			 *	No page is busy now, so wait for the map.  If
+			 *	somebody only had it locked, copy the page again.
+			 */
+			vm_map_lock_read(dst_map);
+			changed = (dst_map->timestamp
+				   != dst_version->main_timestamp);
+			vm_map_unlock_read(dst_map);
+			if (changed)
+				break;
+			continue;
+		}
 
 		vm_object_lock(dst_page->object);
 		if (dst_page->object->copy != old_copy_object) {
 			vm_object_unlock(dst_page->object);
 			vm_map_verify_done(dst_map, dst_version);
-			goto BailOut;
+
+			if (src_page != VM_PAGE_NULL)
+				vm_fault_copy_cleanup(src_page, src_top_page);
+			vm_fault_copy_cleanup(dst_page, dst_top_page);
+			break;
 		}
 		vm_object_unlock(dst_page->object);
 
