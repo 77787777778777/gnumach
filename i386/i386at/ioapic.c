@@ -387,6 +387,11 @@ ioapic_simulate_eoi(int pin)
         return;
     }
 
+    /* Decide masking before taking ioapic_lock: irq_disable_count_held
+     * takes the per-irq lock, and __disable_irq nests the locks the
+     * other way round (per-irq lock, then ioapic_lock via mask_irq). */
+    int keep_masked = irq_disable_count_held (pin);
+
     ioapic = apic_get_ioapic(apic)->ioapic;
     spl_t s = simple_lock_irq(&ioapic_lock);
 
@@ -404,13 +409,8 @@ ioapic_simulate_eoi(int pin)
      * acknowledged, and a level line that is still asserted re-fires
      * straight out of this EOI when the restore leaves the pin
      * unmasked. The cpu then livelocks in the interrupt path before
-     * any thread can run.
-     *
-     * This has to look at the count while it holds ioapic_lock.  The
-     * driver can acknowledge the interrupt on another processor at
-     * any time, and with an older count this would mask the pin
-     * again after that has unmasked it, for good. */
-    if (irq_disable_count_held (pin))
+     * any thread can run. */
+    if (keep_masked)
         oldentry.both.mask = IOAPIC_MASK_DISABLED;
     ioapic->window.r = oldentry.lo;
 

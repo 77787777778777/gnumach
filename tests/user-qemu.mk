@@ -407,6 +407,9 @@ tests/test-low-memory: QEMU_OPTS += -m 256
 # A device that interrupts when it is told to.
 tests/test-device-intr: QEMU_OPTS += -device edu
 
+# In these, two threads use the same port at a time.
+tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 # These use up the memory.
 tests/test-vm-copy-unavailable: QEMU_OPTS += -m 512
 tests/test-vm-copy-zero: QEMU_OPTS += -m 512
