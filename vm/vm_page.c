@@ -328,6 +328,32 @@ static unsigned int vm_page_segs_size __read_mostly;
  */
 static boolean_t vm_page_alloc_paused;
 
+/*
+ * If true, threads which had to wait for memory may take a few pages from the
+ * reserve, although allocations are paused.
+ *
+ * Except for the default one, memory managers are not privileged. One of them
+ * may need pages itself before it can store those which it was sent. It would
+ * wait for the pageout daemon then, and the pageout daemon for it. When none
+ * of them has any pages to store, nobody can free memory with the help of the
+ * reserve, and it stays closed.
+ *
+ * The free page queue lock must be held when accessing this variable.
+ */
+static boolean_t vm_page_reserve_open;
+
+/*
+ * Number of times in a row that the pageout daemon has to wait, without any
+ * page coming back, before it opens the reserve. This takes 200 ms.
+ */
+#define VM_PAGE_STANDSTILL_OPEN 4
+
+/*
+ * Number of pages which a thread may take from the open reserve each time it
+ * had to wait. This is little enough for all threads to get their turn.
+ */
+#define VM_PAGE_GRANT           8
+
 static void __init
 vm_page_init_pa(struct vm_page *page, unsigned short seg_index, phys_addr_t pa)
 {
@@ -413,6 +439,26 @@ vm_page_free_list_remove(struct vm_page_free_list *free_list,
     list_remove(&page->node);
 }
 
+/*
+ * Check whether the current thread may take pages from the reserve.
+ * Unprivileged threads have to leave three quarters of it.
+ */
+static boolean_t
+vm_page_seg_may_use_reserve(const struct vm_page_seg *seg)
+{
+    thread_t thread;
+
+    thread = current_thread();
+
+    if (!thread || thread->vm_privilege) {
+        return TRUE;
+    }
+
+    return vm_page_reserve_open
+           && (thread->vm_grant != 0)
+           && (seg->nr_free_pages > (seg->min_free_pages / 4 * 3));
+}
+
 static struct vm_page *
 vm_page_seg_alloc_from_buddy(struct vm_page_seg *seg, unsigned int order)
 {
@@ -422,14 +468,13 @@ vm_page_seg_alloc_from_buddy(struct vm_page_seg *seg, unsigned int order)
 
     assert(order < VM_PAGE_NR_FREE_LISTS);
 
-    if (vm_page_alloc_paused && current_thread()
-        && !current_thread()->vm_privilege) {
+    if (vm_page_alloc_paused && !vm_page_seg_may_use_reserve(seg)) {
         return NULL;
     } else if (seg->nr_free_pages <= seg->low_free_pages) {
         vm_pageout_start();
 
         if ((seg->nr_free_pages <= seg->min_free_pages)
-            && current_thread() && !current_thread()->vm_privilege) {
+            && !vm_page_seg_may_use_reserve(seg)) {
             vm_page_alloc_paused = TRUE;
             return NULL;
         }
@@ -752,8 +797,7 @@ vm_page_seg_alloc(struct vm_page_seg *seg, unsigned int order,
 
     if (order == 0) {
 
-        if (vm_page_alloc_paused && current_thread()
-	    && !current_thread()->vm_privilege)
+        if (vm_page_alloc_paused && !vm_page_seg_may_use_reserve(seg))
 	  return NULL;
 
         thread_pin();
@@ -1482,6 +1526,7 @@ out:
     if (reclaim) {
         vm_page_free(page);
         vm_page_unlock_queues();
+        vm_page_nr_standstill = 0;
 
         if (vm_object_collectable(object)) {
             vm_object_collect(object);
@@ -1906,8 +1951,13 @@ retry:
     for (i = seg_index; i < vm_page_segs_size; i--) {
         page = vm_page_seg_alloc(&vm_page_segs[i], order, type);
 
-        if (page != NULL)
+        if (page != NULL) {
+            if (vm_page_reserve_open && (current_thread()->vm_grant != 0)) {
+                current_thread()->vm_grant--;
+            }
+
             return page;
+        }
     }
 
     if (!current_thread() || current_thread()->vm_privilege)
@@ -2249,6 +2299,8 @@ vm_page_check_usable(void)
     }
 
     vm_page_external_laundry_count = -1;
+    vm_page_nr_standstill = 0;
+    vm_page_reserve_open = FALSE;
     vm_page_alloc_paused = FALSE;
     thread_wakeup(&vm_page_alloc_paused);
     return TRUE;
@@ -2430,6 +2482,11 @@ vm_page_evict(boolean_t *should_wait)
     simple_lock(&vm_page_queue_free_lock);
     vm_page_external_laundry_count = 0;
     alloc_paused = vm_page_alloc_paused;
+
+    if (vm_page_external_held_count == 0) {
+        vm_page_reserve_open = FALSE;
+    }
+
     simple_unlock(&vm_page_queue_free_lock);
 
     vm_page_lock_queues();
@@ -2488,6 +2545,26 @@ vm_page_evict(boolean_t *should_wait)
 }
 
 void
+vm_page_standstill(void)
+{
+    if (!vm_page_alloc_paused) {
+        vm_page_nr_standstill = 0;
+        return;
+    }
+
+    vm_page_nr_standstill++;
+
+    if (vm_page_nr_standstill <= VM_PAGE_STANDSTILL_OPEN) {
+        return;
+    }
+
+    if (vm_page_external_held_count != 0) {
+        vm_page_reserve_open = TRUE;
+        thread_wakeup(&vm_page_alloc_paused);
+    }
+}
+
+void
 vm_page_refill_inactive(void)
 {
     unsigned int i;
@@ -2513,6 +2590,7 @@ vm_page_wait(void (*continuation)(void))
         return;
     }
 
+    current_thread()->vm_grant = VM_PAGE_GRANT;
     assert_wait(&vm_page_alloc_paused, FALSE);
 
     simple_unlock(&vm_page_queue_free_lock);

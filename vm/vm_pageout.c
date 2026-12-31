@@ -261,7 +261,19 @@ vm_pageout_setup(
 
 		vm_page_wire(m);
 	} else {
-		m->external_laundry = TRUE;
+		/*
+		 *	The page has the mark already if a memory manager
+		 *	did not free it when it was sent the last time,
+		 *	but supplied it to another object.
+		 */
+
+		if (!m->external_laundry) {
+			m->external_laundry = TRUE;
+
+			simple_lock(&vm_page_queue_free_lock);
+			vm_page_external_held_count++;
+			simple_unlock(&vm_page_queue_free_lock);
+		}
 
 		/*
 		 *	If vm_page_external_laundry_count is negative,
@@ -472,6 +484,7 @@ void vm_pageout(void)
 				     simple_lock_addr(vm_page_queue_free_lock),
 				     FALSE);
 		} else if (should_wait) {
+			vm_page_standstill();
 			assert_wait(&vm_pageout_continue, FALSE);
 			thread_set_timeout(VM_PAGEOUT_TIMEOUT * hz / 1000);
 			simple_unlock(&vm_page_queue_free_lock);
