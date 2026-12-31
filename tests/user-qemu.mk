@@ -258,6 +258,7 @@ clean-test-%:
 
 USER_TESTS := \
 	tests/test-hello \
+	tests/test-hurdkit-calls \
 	tests/test-mach_host \
 	tests/test-gsync \
 	tests/test-gsync-timeout \
