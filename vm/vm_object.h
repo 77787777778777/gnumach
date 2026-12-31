@@ -238,6 +238,7 @@ extern void		vm_object_shadow(
 	vm_size_t	length);
 extern void		vm_object_collapse(vm_object_t);
 extern vm_object_t	vm_object_lookup(struct ipc_port *);
+extern boolean_t	vm_object_is_served_by(vm_object_t, ipc_space_t);
 extern vm_object_t	vm_object_lookup_name(struct ipc_port *);
 extern struct ipc_port	*vm_object_name(vm_object_t);
 extern void		vm_object_remove(vm_object_t);
