@@ -55,6 +55,7 @@
 
 /* Messages of a memory object, as in tests/test-vm-pager-memory.c.  */
 #define OBJECT_INIT		2200
+#define OBJECT_TERMINATE	2201
 #define OBJECT_DATA_REQUEST	2203
 #define OBJECT_DATA_RETURN	2208
 #define OBJECT_DATA_INITIALIZE	2251
@@ -197,6 +198,11 @@ pager (void *arg)
           data = *(vm_offset_t *) next_item (&cursor);
           KERNEL_CALL (syscall_vm_deallocate (mach_task_self (), data,
                                               vm_page_size));
+          break;
+
+        case OBJECT_TERMINATE:
+          /* It comes while the main thread goes on, whose output must not
+             mix with other output.  */
           break;
 
         default:
