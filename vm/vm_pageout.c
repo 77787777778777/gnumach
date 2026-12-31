@@ -191,14 +191,24 @@ vm_pageout_setup(
 	}
 	else {
 		/*
+		 *	A wired page stays mapped while it is copied, so it
+		 *	may be written to meanwhile.  Clear the modified mark
+		 *	first: what is written after that is either in the
+		 *	copy, or marks the page again, or both.
+		 */
+
+		vm_object_lock(old_object);
+		m->dirty = FALSE;
+		pmap_clear_modify(m->phys_addr);
+		vm_object_unlock(old_object);
+
+		/*
 		 *	Copy the data into the new page,
 		 *	and mark the new page as clean.
 		 */
 		vm_page_copy(m, new_m);
 
 		vm_object_lock(old_object);
-		m->dirty = FALSE;
-		pmap_clear_modify(m->phys_addr);
 
 		/*
 		 *	Deactivate old page.
