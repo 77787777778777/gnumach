@@ -350,6 +350,7 @@ USER_TESTS := \
 	tests/test-vm-copy-no-room \
 	tests/test-vm-out-of-memory \
 	tests/test-vm-pager-keeps \
+	tests/test-vm-pager-memory \
 	tests/test-thread-wait-race \
 	tests/test-uninterruptible-aging \
 	tests/test-vm-evict-collapse \
@@ -458,6 +459,7 @@ tests/test-vm-no-room: QEMU_OPTS += -m 512
 tests/test-vm-copy-no-room: QEMU_OPTS += -m 512
 tests/test-vm-out-of-memory: QEMU_OPTS += -m 512
 tests/test-vm-pager-keeps: QEMU_OPTS += -m 512
+tests/test-vm-pager-memory: QEMU_OPTS += -m 512
 
 #
 # helpers for interactive test run and debug
