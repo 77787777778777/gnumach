@@ -312,6 +312,7 @@ USER_TESTS := \
 	tests/test-vm-copy-reuse \
 	tests/test-msg-dead-right \
 	tests/test-vm-proxy-nested \
+	tests/test-msg-same-queue \
 	tests/test-task \
 	tests/test-vm-copy-overwrite \
 	tests/test-task-list-race \
@@ -385,6 +386,9 @@ tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-gsync-contention.iso: GNUMACH_ARGS += default_pset_cpus=2
 # A thread writes while another one makes a copy.
 tests/test-vm-copy-write.iso: GNUMACH_ARGS += default_pset_cpus=2
+# How soon the kernel uses which memory depends on how much there is.
+tests/test-low-memory: QEMU_OPTS += -m 256
+
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
