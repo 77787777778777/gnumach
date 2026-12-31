@@ -3631,12 +3631,13 @@ error:
 }
 
 /*
- *	Routine:	vm_map_copyin
+ *	Routine:	vm_map_copyin_access
  *
  *	Description:
  *		Copy the specified region (src_addr, len) from the
  *		source address space (src_map), possibly removing
  *		the region from the source address space (src_destroy).
+ *		Fail if its protection does not allow all of access.
  *
  *	Returns:
  *		A vm_map_copy_t object (copy_result), suitable for
@@ -3648,11 +3649,12 @@ error:
  *	In/out conditions:
  *		The source map should not be locked on entry.
  */
-kern_return_t vm_map_copyin(
+static kern_return_t vm_map_copyin_access(
 	vm_map_t	src_map,
 	vm_offset_t	src_addr,
 	vm_size_t	len,
 	boolean_t	src_destroy,
+	vm_prot_t	access,
 	vm_map_copy_t	*copy_result)	/* OUT */
 {
 	vm_map_entry_t	tmp_entry;	/* Result of last map lookup --
@@ -3759,15 +3761,16 @@ kern_return_t vm_map_copyin(
 		boolean_t	new_entry_needs_copy;	/* Will new entry be COW? */
 
 		boolean_t	was_wired;		/* Was source wired? */
+		kern_return_t	result;
 		vm_map_version_t version;		/* Version before locks
 							 * dropped to make copy
 							 */
 
 		/*
-		 *	Verify that the region can be read.
+		 *	Verify that the region can be accessed.
 		 */
 
-		if (! (src_entry->protection & VM_PROT_READ))
+		if ((src_entry->protection & access) != access)
 			RETURN(KERN_PROTECTION_FAILURE);
 
 		/*
@@ -3877,7 +3880,7 @@ kern_return_t vm_map_copyin(
 
 		if (was_wired) {
 			vm_object_lock(src_object);
-			(void) vm_object_copy_slowly(
+			result = vm_object_copy_slowly(
 					src_object,
 					src_offset,
 					src_size,
@@ -3886,8 +3889,6 @@ kern_return_t vm_map_copyin(
 			new_entry->offset = 0;
 			new_entry->needs_copy = FALSE;
 		} else {
-			kern_return_t	result;
-
 			result = vm_object_copy_strategically(src_object,
 				src_offset,
 				src_size,
@@ -3896,15 +3897,6 @@ kern_return_t vm_map_copyin(
 				&new_entry_needs_copy);
 
 			new_entry->needs_copy = new_entry_needs_copy;
-
-
-			if (result != KERN_SUCCESS) {
-				vm_map_copy_entry_dispose(copy, new_entry);
-
-				vm_map_lock(src_map);
-				RETURN(result);
-			}
-
 		}
 
 		/*
@@ -3912,6 +3904,13 @@ kern_return_t vm_map_copyin(
 		 */
 
 		vm_object_deallocate(src_object);
+
+		if (result != KERN_SUCCESS) {
+			vm_map_copy_entry_dispose(copy, new_entry);
+
+			vm_map_lock(src_map);
+			RETURN(result);
+		}
 
 		/*
 		 *	Verify that the map has not substantially
@@ -3943,7 +3942,7 @@ kern_return_t vm_map_copyin(
 		src_entry = tmp_entry;
 		vm_map_clip_start(src_map, src_entry, src_start);
 
-		if ((src_entry->protection & VM_PROT_READ) == VM_PROT_NONE)
+		if ((src_entry->protection & access) != access)
 			goto VerificationFailed;
 
 		if (src_entry->vme_end < new_entry->vme_end)
@@ -4009,6 +4008,23 @@ kern_return_t vm_map_copyin(
 	return(KERN_SUCCESS);
 
 #undef	RETURN
+}
+
+/*
+ *	Routine:	vm_map_copyin
+ *
+ *	Description:
+ *		Copy a region which can be read.  See vm_map_copyin_access.
+ */
+kern_return_t vm_map_copyin(
+	vm_map_t	src_map,
+	vm_offset_t	src_addr,
+	vm_size_t	len,
+	boolean_t	src_destroy,
+	vm_map_copy_t	*copy_result)	/* OUT */
+{
+	return vm_map_copyin_access(src_map, src_addr, len, src_destroy,
+				    VM_PROT_READ, copy_result);
 }
 
 /*
@@ -4866,22 +4882,34 @@ vm_map_t vm_map_fork(vm_map_t old_map)
 			vm_offset_t	start = old_entry->vme_start;
 			vm_map_copy_t	copy;
 			vm_map_entry_t	last = vm_map_last_entry(new_map);
+			kern_return_t	kr;
 
 			vm_map_unlock(old_map);
-			if (vm_map_copyin(old_map,
+
+			/*
+			 *	The child gets the memory with the same
+			 *	protection, so it does not matter whether
+			 *	it can be read.
+			 */
+			kr = vm_map_copyin_access(old_map,
 					start,
 					entry_size,
 					FALSE,
-					&copy)
-			    != KERN_SUCCESS) {
+					VM_PROT_NONE,
+					&copy);
+			if (kr != KERN_SUCCESS) {
 			    	vm_map_lock(old_map);
-				if (!vm_map_lookup_entry(old_map, start, &last))
+
+				/*
+				 *	The map may have changed while it was
+				 *	unlocked, so look again.  In all other
+				 *	cases the memory cannot be copied, and
+				 *	the child does not get it.
+				 */
+				if (!vm_map_lookup_entry(old_map, start, &last)
+				    || kr != KERN_INVALID_ADDRESS)
 					last = last->vme_next;
 				old_entry = last;
-				/*
-				 *	For some error returns, want to
-				 *	skip to the next element.
-				 */
 
 				continue;
 			}
