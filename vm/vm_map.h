@@ -525,6 +525,8 @@ static inline void vm_map_set_name(vm_map_t map, const char *name)
  */
 extern kern_return_t	vm_map_pageable(vm_map_t, vm_offset_t, vm_offset_t,
 					vm_prot_t, boolean_t, boolean_t);
+extern kern_return_t	vm_map_pageable_whole(vm_map_t, vm_offset_t,
+					vm_offset_t, vm_prot_t);
 
 extern kern_return_t	vm_map_pageable_all(vm_map_t, vm_wire_t);
 
