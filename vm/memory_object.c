@@ -479,10 +479,6 @@ static memory_object_lock_result_t memory_object_lock_page(
 		 *			No request to return precious pages ))
 		 *
 		 *	Now isn't that straightforward and obvious ?? ;-)
-		 *
-		 * XXX	This doesn't handle sending a copy of a wired
-		 * XXX	page to the pager, but that will require some
-		 * XXX	significant surgery.
 		 */
 
 		if (!should_flush &&
@@ -501,6 +497,21 @@ static memory_object_lock_result_t memory_object_lock_page(
 			PAGE_WAKEUP(m);
 
 			return(MEMORY_OBJECT_LOCK_RESULT_DONE);
+		}
+
+		/*
+		 *	A wired page can be neither flushed nor unmapped, so
+		 *	such a request waits until it is unwired.  To write it
+		 *	back is possible: the caller copies the page, which
+		 *	stays wired and mapped meanwhile.
+		 */
+
+		if (!should_flush &&
+		    ((m->page_lock == prot) || (prot == VM_PROT_NO_CHANGE))) {
+			if (!m->dirty)
+				m->dirty = pmap_is_modified(m->phys_addr);
+			return m->dirty ? MEMORY_OBJECT_LOCK_RESULT_MUST_CLEAN
+					: MEMORY_OBJECT_LOCK_RESULT_MUST_RETURN;
 		}
 
 		return(MEMORY_OBJECT_LOCK_RESULT_MUST_BLOCK);
