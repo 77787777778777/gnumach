@@ -318,6 +318,7 @@ USER_TESTS := \
 	tests/test-vm-copy-overwrite \
 	tests/test-task-list-race \
 	tests/test-threads \
+	tests/test-suspend-twice \
 	tests/test-clock-processors \
 	tests/test-thread-times \
 	tests/test-two-cpus \
