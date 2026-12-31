@@ -51,5 +51,16 @@ HURDKIT_IMPORTS
 /* 500000: vm_page_read_if_present, which is still in gnumach.defs */
 skip;
 
-/* 500001: vm_default_memory_manager_room */
-skip;
+/*
+ *	Number 500001.
+ *
+ *	The default memory manager tells the kernel whether it has room for
+ *	more pages.  While it has none, the kernel keeps in memory those
+ *	pages for which the default memory manager would need room.
+ *
+ *	A new default memory manager is expected to have room until it
+ *	says otherwise.
+ */
+routine vm_default_memory_manager_room(
+		host_priv	: host_priv_t;
+		has_room	: boolean_t);
