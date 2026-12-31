@@ -394,6 +394,9 @@ tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 
+# With three processors a thread has another one to go to.
+tests/test-two-cpus: QEMU_SMP = 4
+
 # Threads on two processors use the same bucket of gsync.
 tests/test-gsync-contention.iso: GNUMACH_ARGS += default_pset_cpus=2
 # A thread writes while another one makes a copy.

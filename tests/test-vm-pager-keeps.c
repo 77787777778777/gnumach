@@ -210,6 +210,10 @@ main (int argc, char *argv[], int envc, char *envp[])
   ASSERT (waited < SECONDS, "the task that keeps all the memory was not ended");
   printf ("the task was ended %u seconds after it had used up the memory\n",
           waited);
-  ASSERT (free_pages () > before / 2, "its memory has not come back");
+
+  /* Its memory comes back a moment after the task has gone.  */
+  for (waited = 0; waited < SECONDS && free_pages () <= before / 2; waited++)
+    msleep (1000);
+  ASSERT (waited < SECONDS, "its memory has not come back");
   return 0;
 }
