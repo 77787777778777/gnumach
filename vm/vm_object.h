@@ -160,6 +160,9 @@ struct vm_object {
 						 * of the object map disjoint
 						 * parts of it, and nothing else
 						 * maps, shadows or copies it.
+						 * The part of an entry which
+						 * was written after a copy can
+						 * have a shadow object.
 						 * Set for new anonymous and
 						 * shadow objects, kept when an
 						 * entry is clipped, cleared by
