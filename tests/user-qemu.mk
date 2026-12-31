@@ -310,6 +310,7 @@ USER_TESTS := \
 	tests/test-low-memory \
 	tests/test-intr-port-refs \
 	tests/test-device-intr \
+	tests/test-vm-fork-wired \
 	tests/test-vm-wire-fails \
 	tests/test-clock-rate \
 	tests/test-thread-state \
