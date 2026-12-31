@@ -276,6 +276,7 @@ USER_TESTS := \
 	tests/test-msg-rcv-buffer \
 	tests/test-quantum-rotation \
 	tests/test-oolports \
+	tests/test-vm-wiring-moves \
 	tests/test-msg-dead-right \
 	tests/test-msg-same-queue \
 	tests/test-task \
@@ -320,6 +321,9 @@ tests/test-device-intr: QEMU_OPTS += -device edu
 # read it, and the emulated machine is slow.
 tests/test-vm-wire-fails: QEMU_OPTS += -m 512
 tests/test-vm-wire-fails: TEST_TIME_LIMIT = 300
+
+# One thread writes the pages while another one has them wired.
+tests/test-vm-wiring-moves.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 # In these, two threads use the same port at a time.
 tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
