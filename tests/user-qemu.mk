@@ -331,6 +331,7 @@ USER_TESTS := \
 	tests/test-default-pset-cpus \
 	tests/test-default-pset-cpus-all \
 	tests/test-clock-jump \
+	tests/test-vm-fault-map-lock \
 	tests/test-clock-order
 
 # The keyboard and display driver.
