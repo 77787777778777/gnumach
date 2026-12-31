@@ -5163,6 +5163,12 @@ kern_return_t vm_map_lookup(
  *	since the given version.  If successful, the map
  *	will not change until vm_map_verify_done() is called.
  *
+ *	It fails as well if the map cannot be locked at once.
+ *	The callers have a page busy, and whoever has the map
+ *	locked may be waiting for that page: vm_map_pageable waits
+ *	for each page with the map locked for reading.  So a caller
+ *	must give its page back before it waits for the map.
+ *
  *	Fast fail only: an unchanged timestamp observed lock-free
  *	proves no writer ran since the lookup saved it, so we skip
  *	straight to taking the read lock that freezes the map for the
@@ -5170,12 +5176,9 @@ kern_return_t vm_map_lookup(
  *	in after a lock-free success could unmap/replace the entry
  *	while the caller pmap_enters or copies into a page validated
  *	against the old entry, and neither vm_fault nor vm_fault_copy
- *	re-checks the object/offset after verify (the retry loop
- *	compares only on mismatch).  So the lock-free check removes
- *	only the locked mismatch round-trip; it cannot by itself
- *	remove the successful-path acquisition.  A changed timestamp
- *	serializes through lock_read as before, which also orders
- *	the plain load against the atomic writers.
+ *	re-checks the object/offset after verify.  So the lock-free
+ *	check removes only the locked mismatch round-trip; it cannot
+ *	by itself remove the successful-path acquisition.
  *
  *	version->locked is always TRUE on success now; it is kept so
  *	vm_map_verify_done remains a no-op for any future lock-free
@@ -5198,7 +5201,10 @@ boolean_t	vm_map_verify(
 		return(FALSE);
 	}
 
-	vm_map_lock_read(map);
+	if (!vm_map_lock_try_read(map)) {
+		version->locked = FALSE;
+		return(FALSE);
+	}
 	version->locked = TRUE;
 	if (map->timestamp != version->main_timestamp) {
 		vm_map_unlock_read(map);
