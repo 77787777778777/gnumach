@@ -1531,6 +1531,90 @@ static void vm_map_entry_finish_wiring(vm_map_t map, vm_map_entry_t entry)
 }
 
 /*
+ *	Limits of vm_map_entry_sole_user: it gives up on objects which have
+ *	more references than this, and on each side after so many entries in
+ *	a row which do not use the object.
+ */
+#define VM_MAP_USERS_MAX	512
+#define VM_MAP_OTHERS_MAX	8
+
+/*
+ *	Tell whether the entries around ENTRY, in the same map, hold all
+ *	other references to OBJECT, and each of them uses a part of its own.
+ *	ENTRY itself has one reference, for the pages from OFFSET on.
+ *
+ *	An entry can also use the object through a shadow object, which it
+ *	got when it was written after a copy had been made.  The shadow
+ *	object has one reference to the part which the entry had then,
+ *	however many entries that has become since.
+ *
+ *	The map must be locked for writing, so its entries keep their
+ *	references.  The object must be locked: nobody can take it out of a
+ *	shadow chain, or change its reference count, without that.
+ */
+static boolean_t vm_map_entry_sole_user(
+	vm_map_t	map,
+	vm_map_entry_t	entry,
+	vm_object_t	object,
+	vm_offset_t	offset,
+	vm_size_t	size)
+{
+	unsigned int	refs = object->ref_count - 1;
+	boolean_t	forward;
+
+	if (refs > VM_MAP_USERS_MAX)
+		return FALSE;
+
+	for (forward = FALSE; forward <= TRUE; forward++) {
+	    vm_map_entry_t	other = entry;
+	    vm_object_t		last = VM_OBJECT_NULL;
+	    vm_offset_t		start = offset, end = offset + size;
+	    unsigned int	others = 0;
+
+	    while (refs > 0 && others < VM_MAP_OTHERS_MAX) {
+		vm_object_t	used;
+		vm_offset_t	other_start;
+		vm_size_t	other_size;
+
+		other = forward ? other->vme_next : other->vme_prev;
+		if (other == vm_map_to_entry(map))
+			break;
+
+		others++;
+		if (other->is_sub_map || other->is_shared)
+			continue;
+
+		used = other->object.vm_object;
+		if (used == VM_OBJECT_NULL)
+			continue;
+
+		if (used == object) {
+			other_start = other->offset;
+			other_size = other->vme_end - other->vme_start;
+		} else if (used->shadow == object) {
+			other_start = used->shadow_offset;
+			other_size = used->size;
+		} else
+			continue;
+
+		others = 0;
+		if (used != object && used == last)
+			continue;
+		last = used;
+
+		if (forward ? other_start < end
+			    : other_start + other_size > start)
+			return FALSE;
+		start = other_start;
+		end = other_start + other_size;
+		refs--;
+	    }
+	}
+
+	return refs == 0;
+}
+
+/*
  *	vm_map_pageable_scan: scan entries and update wiring as appropriate
  *
  *	This function is used by the VM system after either the wiring
@@ -2186,16 +2270,51 @@ vm_map_pageable_all(struct vm_map *map, vm_wire_t flags)
 }
 
 /*
- *	Release the physical pages of [offset, offset + size) of an unshared
- *	private anonymous object that a map entry of it no longer refers to.
- *	The caller must already have removed the pmap entries pointing at them.
+ *	Release the physical pages of [offset, offset + size) of an object,
+ *	if they are seen only through the given entry, which goes.  The object
+ *	must be locked.
  */
-static void vm_map_entry_release_pages(
+static void vm_map_entry_release_range(
+	vm_map_t	map,
 	vm_map_entry_t	entry,
 	vm_object_t	object,
 	vm_offset_t	offset,
 	vm_size_t	size)
 {
+	if (object->pager_created || object->paging_in_progress != 0)
+		return;
+
+	/*
+	 *	Each large message with memory of the task and each fork
+	 *	makes a copy, and most copies are gone soon.  See whether
+	 *	the pages are seen only once again.
+	 */
+	if (!object->mapped_once &&
+	    object->internal &&
+	    object->shadow == VM_OBJECT_NULL &&
+	    object->copy == VM_OBJECT_NULL &&
+	    object->ref_count > 1)
+		object->mapped_once = vm_map_entry_sole_user(map, entry,
+						object, offset, size);
+
+	if (object->mapped_once)
+		vm_object_page_remove_idle(object, offset, offset + size);
+}
+
+/*
+ *	Release the physical pages of [offset, offset + size) of an unshared
+ *	private anonymous object that a map entry of it no longer refers to.
+ *	The caller must already have removed the pmap entries pointing at them.
+ */
+static void vm_map_entry_release_pages(
+	vm_map_t	map,
+	vm_map_entry_t	entry,
+	vm_object_t	object,
+	vm_offset_t	offset,
+	vm_size_t	size)
+{
+	vm_object_t	shadow;
+
 	if (object == VM_OBJECT_NULL || entry->is_shared)
 		return;
 
@@ -2214,12 +2333,30 @@ static void vm_map_entry_release_pages(
 	 *	another copy.
 	 */
 	vm_object_lock(object);
-	if (object->mapped_once &&
-	    (!object->pager_created) &&
-	    (object->paging_in_progress == 0))
-		vm_object_page_remove_idle(object,
-			offset,
-			offset + size);
+
+	/*
+	 *	A copy which was written has its new pages in an object
+	 *	above the one with the old pages.  When nobody else has the
+	 *	old ones any more, take them into this object.
+	 */
+	if (object->shadow != VM_OBJECT_NULL &&
+	    object->shadow->ref_count == 1)
+		vm_object_collapse(object);
+
+	vm_map_entry_release_range(map, entry, object, offset, size);
+
+	/*
+	 *	If the object goes together with this entry, the old pages
+	 *	behind it are not seen through it any more either.
+	 */
+	shadow = object->shadow;
+	if (object->ref_count == 1 && shadow != VM_OBJECT_NULL) {
+		vm_object_lock(shadow);
+		vm_map_entry_release_range(map, entry, shadow,
+					   object->shadow_offset,
+					   object->size);
+		vm_object_unlock(shadow);
+	}
 	vm_object_unlock(object);
 }
 
@@ -2286,7 +2423,8 @@ void vm_map_entry_delete(
 				 entry->offset + size);
 	    } else {
 		pmap_remove(map->pmap, s, e);
-		vm_map_entry_release_pages(entry, object, entry->offset, size);
+		vm_map_entry_release_pages(map, entry, object,
+					   entry->offset, size);
 	    }
         }
 
@@ -2943,7 +3081,7 @@ start_pass_1:
 				VM_PROT_NONE);
 
 			if (old_object != VM_OBJECT_NULL)
-				vm_map_entry_release_pages(
+				vm_map_entry_release_pages(dst_map,
 					entry, old_object, old_offset, size);
 
 			vm_object_deallocate(old_object);

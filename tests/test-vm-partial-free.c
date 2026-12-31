@@ -595,6 +595,140 @@ test_out_of_line (void)
                                    MACH_PORT_RIGHT_RECEIVE, -1));
 }
 
+/* A large message with a part of the region makes a copy of it, as each
+   large write of a program does.  When the receiver has dropped it, the
+   region gives its pages back as before.  With WRITTEN, the part is written
+   after it was sent.  */
+static void
+test_copy_gone (boolean_t written)
+{
+  const vm_size_t part = 8 * MB;
+  vm_address_t base = allocate (4 * part);
+  vm_address_t copied;
+  natural_t before;
+  mach_port_t port;
+
+  KERNEL_CALL (mach_port_allocate (mach_task_self (),
+                                   MACH_PORT_RIGHT_RECEIVE, &port));
+  fill (base, 0, 4 * part, 21);
+  copied = through_message (port, base + part, part / 2, FALSE);
+  check (copied, part, part / 2, 21, "part of a region in a message");
+  if (written)
+    fill (base, part, part / 2, 22);
+
+  /* While the copy is there, it keeps what it needs.  */
+  deallocate (base + part + part / 4, part / 8);
+  check (copied, part, part / 2, 21, "message after a part was unmapped");
+  deallocate (copied, part / 2);
+
+  before = free_pages ();
+  deallocate (base + 2 * part, part);
+  expect_freed (before, part, written ? "after a message, written since"
+				      : "after a message");
+  check (base, 0, part, 21, "before the sent part");
+  check (base + part, part, part / 4, written ? 22 : 21, "sent part");
+  check (base + 3 * part, 3 * part, part, 21, "after the sent part");
+
+  deallocate (base, 4 * part);
+  KERNEL_CALL (mach_port_mod_refs (mach_task_self (), port,
+                                   MACH_PORT_RIGHT_RECEIVE, -1));
+}
+
+/* A buffer is sent, and every second page of it is written again while the
+   copy is there.  The old pages stay behind the new ones then.  When the buffer
+   is deallocated, both have to go.  */
+static void
+test_old_pages (void)
+{
+  const vm_size_t part = 8 * MB;
+  vm_address_t base = allocate (3 * part);
+  vm_address_t copied;
+  vm_size_t o;
+  natural_t before;
+  mach_port_t port;
+
+  KERNEL_CALL (mach_port_allocate (mach_task_self (),
+                                   MACH_PORT_RIGHT_RECEIVE, &port));
+  fill (base, 0, 3 * part, 26);
+  copied = through_message (port, base + part, part, FALSE);
+  for (o = part; o < 2 * part; o += 2 * vm_page_size)
+    fill (base, o, vm_page_size, 27);
+  check (copied, part, part, 26, "sent buffer");
+  deallocate (copied, part);
+
+  before = free_pages ();
+  deallocate (base + part, part);
+  expect_freed (before, part + part / 2, "buffer with old pages");
+  check (base, 0, part, 26, "before the buffer");
+  check (base + 2 * part, 2 * part, part, 26, "after the buffer");
+
+  deallocate (base, 3 * part);
+  KERNEL_CALL (mach_port_mod_refs (mach_task_self (), port,
+                                   MACH_PORT_RIGHT_RECEIVE, -1));
+}
+
+/* A child gets a copy of all memory, and most children are gone soon.  With
+   WRITTEN, the parent writes every second page while the child is there, so
+   its pages are in two objects.  */
+static void
+test_child_gone (boolean_t written)
+{
+  const vm_size_t part = 8 * MB;
+  vm_address_t base = allocate (3 * part);
+  natural_t before;
+  task_t child;
+  vm_size_t o;
+
+  fill (base, 0, 3 * part, 23);
+  KERNEL_CALL (task_create (mach_task_self (), TRUE, &child));
+  if (written)
+    for (o = 0; o < 3 * part; o += 2 * vm_page_size)
+      fill (base, o, vm_page_size, 24);
+  KERNEL_CALL (task_terminate (child));
+  KERNEL_CALL (mach_port_deallocate (mach_task_self (), child));
+  msleep (100);
+
+  before = free_pages ();
+  deallocate (base + part, part);
+  expect_freed (before, part, written ? "after a child, written since"
+				      : "after a child");
+  for (o = 0; o < 3 * part; o += vm_page_size)
+    if (o < part || o >= 2 * part)
+      check (base + o, o, vm_page_size,
+             written && o % (2 * vm_page_size) == 0 ? 24 : 23,
+             "rest after a child");
+
+  deallocate (base, 3 * part);
+}
+
+/* A region in many pieces, most of them deallocated one by one after a copy
+   of the region was there.  */
+static void
+test_many_pieces (void)
+{
+  const vm_size_t size = 16 * MB, piece = 16 * vm_page_size;
+  vm_address_t base = allocate (size);
+  natural_t before;
+  task_t child;
+  vm_size_t o;
+
+  fill (base, 0, size, 25);
+  for (o = 0; o < size; o += 2 * piece)
+    KERNEL_CALL (vm_protect (mach_task_self (), base + o, piece, FALSE,
+                             VM_PROT_READ));
+  KERNEL_CALL (task_create (mach_task_self (), TRUE, &child));
+  KERNEL_CALL (task_terminate (child));
+  KERNEL_CALL (mach_port_deallocate (mach_task_self (), child));
+  msleep (100);
+
+  before = free_pages ();
+  for (o = piece; o < size; o += piece)
+    deallocate (base + o, piece);
+  expect_freed (before, size - piece, "many pieces after a child");
+  check (base, 0, piece, 25, "first of many pieces");
+  deallocate (base, piece);
+}
+
 /* A memory manager that provides zero filled pages, so that one memory
    object can be mapped twice.  */
 
@@ -1031,5 +1165,11 @@ main (int argc, char *argv[], int envc, char *envp[])
   test_replace ();
   test_written_after_copy ();
   test_wired ();
+  test_copy_gone (FALSE);
+  test_copy_gone (TRUE);
+  test_old_pages ();
+  test_child_gone (FALSE);
+  test_child_gone (TRUE);
+  test_many_pieces ();
   return 0;
 }
