@@ -1515,6 +1515,22 @@ vm_map_entry_reset_wired(vm_map_t map, vm_map_entry_t entry)
 }
 
 /*
+ *	vm_map_entry_finish_wiring: correct an entry whose wiring failed
+ *
+ *	vm_map_pageable_scan marks such an entry with wired_access VM_PROT_NONE
+ *	while it may not change the counters of the map, and calls this where
+ *	the map is locked again.  The entry is not wired (vm_fault_wire gave
+ *	its pages back), and a later scan passes it by: its wired_access is
+ *	VM_PROT_NONE, which reads like an entry nobody asked to wire, so the
+ *	scan neither tries it again nor counts it as wired.
+ */
+static void vm_map_entry_finish_wiring(vm_map_t map, vm_map_entry_t entry)
+{
+	if ((entry->wired_count == 1) && (entry->wired_access == VM_PROT_NONE))
+		vm_map_entry_reset_wired(map, entry);
+}
+
+/*
  *	vm_map_pageable_scan: scan entries and update wiring as appropriate
  *
  *	This function is used by the VM system after either the wiring
@@ -1525,14 +1541,24 @@ vm_map_entry_reset_wired(vm_map_t map, vm_map_entry_t entry)
  *	The map must be locked. If wiring faults are performed, the lock
  *	is downgraded to a read lock. The caller should always consider
  *	the map read locked on return.
+ *
+ *	An entry whose pages cannot all be brought in is left out of the
+ *	wiring, and the error of the first such page is returned.  The other
+ *	entries are wired as asked; with WHOLE the wiring of the entries which
+ *	this scan wired is given back when a page fails, so that the range is
+ *	wired as a whole or not at all, while memory which was wired before
+ *	the call stays wired (its wiring count is above the one this scan
+ *	added).
  */
-static void vm_map_pageable_scan(
+static kern_return_t vm_map_pageable_scan(
 	vm_map_t	map,
 	vm_map_entry_t	start_entry,
-	vm_offset_t	end)
+	vm_offset_t	end,
+	boolean_t	whole)
 {
 	vm_map_entry_t	entry;
 	boolean_t	do_wire_faults;
+	kern_return_t	error, kr;
 
 	/*
 	 * Pass 1. Update counters and prepare wiring faults.
@@ -1646,7 +1672,11 @@ static void vm_map_pageable_scan(
 	 */
 
 	if (!do_wire_faults) {
-		return;
+		/*
+		 * Nothing was wired by this scan and no page has to be
+		 * brought in, so there is nothing which can fail.
+		 */
+		return KERN_SUCCESS;
 	}
 
 	/*
@@ -1680,6 +1710,8 @@ static void vm_map_pageable_scan(
 		vm_map_lock_write_to_read(map);
 	}
 
+	error = KERN_SUCCESS;
+
 	for (entry = start_entry;
 	     (entry != vm_map_to_entry(map)) &&
 	     (entry->vme_end <= end);
@@ -1690,12 +1722,38 @@ static void vm_map_pageable_scan(
 		 * downgrading the lock.
 		 */
 		if (entry->wired_count == 1) {
-			/*
-			 * XXX This assumes that the faults always succeed.
-			 */
-			vm_fault_wire(map, entry);
+			kr = vm_fault_wire(map, entry);
+			if (kr != KERN_SUCCESS) {
+				/*
+				 * The pages of this entry were given back
+				 * by vm_fault_wire, so it must not stay
+				 * wired.  It is marked here and corrected
+				 * in pass 3: while the map is unlocked for
+				 * a kernel map its counters may not be
+				 * changed.  The entry itself was marked
+				 * in_transition above, so nothing else
+				 * changes it meanwhile.
+				 */
+				entry->wired_access = VM_PROT_NONE;
+
+				if (error == KERN_SUCCESS)
+					error = kr;
+			}
 		}
 	}
+
+	/*
+	 * Pass 3. An entry whose wiring failed is not wired.
+	 *
+	 * For a task's map this runs with the read lock which pass 2 took.
+	 * A second scan would need the map's write lock, which this read lock
+	 * excludes, so no other thread changes these counters meanwhile.  A
+	 * thread which faults takes wired_count only to decide whether to
+	 * wire the page it maps (vm_map_lookup); what keeps a wired page
+	 * resident is the page's own wire count, and the wired mark in the
+	 * page table only keeps pmap_collect from freeing that page table
+	 * and counts statistics (i386/intel/pmap.c).
+	 */
 
 	if (vm_map_pmap(map) == kernel_pmap) {
 		vm_map_lock(map);
@@ -1711,10 +1769,40 @@ static void vm_map_pageable_scan(
 			 *	unlocked.
 			 */
 			assert(!entry->needs_wakeup);
+			vm_map_entry_finish_wiring(map, entry);
 		}
 	} else {
+		for (entry = start_entry;
+		     (entry != vm_map_to_entry(map)) &&
+		     (entry->vme_end <= end);
+		     entry = entry->vme_next) {
+			vm_map_entry_finish_wiring(map, entry);
+		}
 		vm_map_lock_clear_recursive(map);
 	}
+
+	/*
+	 * Pass 4. A caller which wants the range wired as a whole takes back
+	 * what this scan wired when a page failed.  The entries whose wiring
+	 * failed are corrected by now, so a wiring count of 1 is the one
+	 * vm_map_entry_inc_wired added for this scan: an entry which was
+	 * wired before it counts more, and stays wired.
+	 */
+
+	if (whole && (error != KERN_SUCCESS)) {
+		for (entry = start_entry;
+		     (entry != vm_map_to_entry(map)) &&
+		     (entry->vme_end <= end);
+		     entry = entry->vme_next) {
+			if (entry->wired_count == 1) {
+				vm_map_entry_reset_wired(map, entry);
+				vm_fault_unwire(map, entry);
+				entry->wired_access = VM_PROT_NONE;
+			}
+		}
+	}
+
+	return error;
 }
 
 /*
@@ -1826,8 +1914,12 @@ kern_return_t vm_map_protect(
 	if (!vm_map_lookup_entry(map, start, &entry))
 		entry = entry->vme_next;
 
-	/* Returns with the map read-locked if successful */
-	vm_map_pageable_scan(map, entry, end);
+	/*
+	 * Returns with the map read-locked if successful; an entry whose
+	 * pages cannot be brought in is left out of the wiring, which is
+	 * what vm_map_pageable_scan does with it.
+	 */
+	(void) vm_map_pageable_scan(map, entry, end, FALSE);
 
 	vm_map_unlock(map);
 	return(KERN_SUCCESS);
@@ -1897,20 +1989,27 @@ kern_return_t vm_map_inherit(
  *	If check_range is TRUE, this function fails if it finds
  *	holes or protection mismatches in the specified range.
  *
+ *	An entry whose pages cannot all be brought in is left out of the
+ *	wiring and the error of the page which failed is returned; with whole
+ *	the wiring of the entries which this call wired is given back then,
+ *	so that the range is wired as a whole or not at all.
+ *
  *	A reference must remain to the map throughout the call.
  */
 
-kern_return_t vm_map_pageable(
+static kern_return_t vm_map_pageable_common(
 	vm_map_t	map,
 	vm_offset_t	start,
 	vm_offset_t	end,
 	vm_prot_t	access_type,
 	boolean_t	lock_map,
-	boolean_t	check_range)
+	boolean_t	check_range,
+	boolean_t	whole)
 {
 	vm_map_entry_t		entry;
 	vm_map_entry_t		start_entry;
 	vm_map_entry_t		end_entry;
+	kern_return_t		kr;
 
 	if (lock_map) {
 		vm_map_lock(map);
@@ -1966,13 +2065,44 @@ kern_return_t vm_map_pageable(
 	}
 
 	/* Returns with the map read-locked */
-	vm_map_pageable_scan(map, start_entry, end);
+	kr = vm_map_pageable_scan(map, start_entry, end, whole);
 
 	if (lock_map) {
 		vm_map_unlock(map);
 	}
 
-	return(KERN_SUCCESS);
+	return(kr);
+}
+
+kern_return_t vm_map_pageable(
+	vm_map_t	map,
+	vm_offset_t	start,
+	vm_offset_t	end,
+	vm_prot_t	access_type,
+	boolean_t	lock_map,
+	boolean_t	check_range)
+{
+	return vm_map_pageable_common(map, start, end, access_type, lock_map,
+				      check_range, FALSE);
+}
+
+/*
+ *	vm_map_pageable_whole: wire a range as a whole or not at all
+ *
+ *	The same as vm_map_pageable with lock_map and check_range set, but a
+ *	range whose page cannot be brought in stays as it was: the entries
+ *	which this call wired are unwired again, and memory which was wired
+ *	before it stays wired.  Used for the wiring of one range which a
+ *	program asks for, as mlock does.
+ */
+kern_return_t vm_map_pageable_whole(
+	vm_map_t	map,
+	vm_offset_t	start,
+	vm_offset_t	end,
+	vm_prot_t	access_type)
+{
+	return vm_map_pageable_common(map, start, end, access_type, TRUE, TRUE,
+				      TRUE);
 }
 
 /* Update pageability of all the memory currently in the map.
@@ -2016,7 +2146,6 @@ vm_map_pageable_current(vm_map_t map, vm_prot_t access_type)
 kern_return_t
 vm_map_pageable_all(struct vm_map *map, vm_wire_t flags)
 {
-	boolean_t wiring_required;
 	kern_return_t kr;
 
 	if ((flags & ~VM_WIRE_ALL) != 0) {
@@ -2034,24 +2163,20 @@ vm_map_pageable_all(struct vm_map *map, vm_wire_t flags)
 		return kr;
 	}
 
-	wiring_required = map->wiring_required;
-
 	if (flags & VM_WIRE_FUTURE) {
 		map->wiring_required = TRUE;
 	}
 
 	if (flags & VM_WIRE_CURRENT) {
-		/* Returns with the map read-locked if successful */
-		kr = vm_map_pageable_current(map, VM_PROT_READ | VM_PROT_WRITE);
-
-		if (kr != KERN_SUCCESS) {
-			if (flags & VM_WIRE_FUTURE) {
-				map->wiring_required = wiring_required;
-			}
-
-			vm_map_unlock(map);
-			return kr;
-		}
+		/*
+		 * A page which cannot be brought in is left out of the
+		 * wiring, and the memory which could be wired is wired:
+		 * this wires a whole map, so it does not fail for one
+		 * page, as mlockall on Linux does not.
+		 *
+		 * Returns with the map read-locked if successful
+		 */
+		(void) vm_map_pageable_current(map, VM_PROT_READ | VM_PROT_WRITE);
 	}
 
 	vm_map_unlock(map);
@@ -3124,15 +3249,14 @@ kern_return_t vm_map_copyout(
 	vm_map_copy_insert(dst_map, last, copy);
 
 	if (dst_map->wiring_required) {
-		/* Returns with the map read-locked if successful */
-		kr = vm_map_pageable(dst_map, start, start + size,
-				     VM_PROT_READ | VM_PROT_WRITE,
-				     FALSE, FALSE);
-
-		if (kr != KERN_SUCCESS) {
-			vm_map_unlock(dst_map);
-			return kr;
-		}
+		/*
+		 * Returns with the map read-locked if successful; an entry
+		 * whose pages cannot be brought in is left out of the
+		 * wiring, and the copy is in the map either way.
+		 */
+		(void) vm_map_pageable(dst_map, start, start + size,
+				       VM_PROT_READ | VM_PROT_WRITE,
+				       FALSE, FALSE);
 	}
 
 	vm_map_unlock(dst_map);

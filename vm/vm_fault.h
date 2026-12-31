@@ -95,7 +95,7 @@ extern void		vm_fault_cleanup(vm_object_t, vm_page_t);
 
 extern kern_return_t	vm_fault(vm_map_t, vm_offset_t, vm_prot_t, boolean_t,
 				 boolean_t, vm_fault_continuation_t);
-extern void		vm_fault_wire(vm_map_t, vm_map_entry_t);
+extern kern_return_t	vm_fault_wire(vm_map_t, vm_map_entry_t);
 extern void		vm_fault_unwire(vm_map_t, vm_map_entry_t);
 
 /* Copy pages from one object to another.  */

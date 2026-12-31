@@ -1624,53 +1624,21 @@ kern_return_t vm_fault(
 }
 
 /*
- *	vm_fault_wire:
+ *	vm_fault_unwire_range:
  *
- *	Wire down a range of virtual addresses in a map.
+ *	Unwire the pages of an entry between two addresses, which must both
+ *	lie inside the entry and must have been wired.  The physical mapping
+ *	system is told about the range as a whole by the caller.
  */
-void vm_fault_wire(
+static void vm_fault_unwire_range(
 	vm_map_t	map,
-	vm_map_entry_t	entry)
-{
-
-	vm_offset_t	va;
-	pmap_t		pmap;
-	vm_offset_t	end_addr = entry->vme_end;
-
-	pmap = vm_map_pmap(map);
-
-	/*
-	 *	Inform the physical mapping system that the
-	 *	range of addresses may not fault, so that
-	 *	page tables and such can be locked down as well.
-	 */
-
-	pmap_pageable(pmap, entry->vme_start, end_addr, FALSE);
-
-	/*
-	 *	We simulate a fault to get the page and enter it
-	 *	in the physical map.
-	 */
-
-	for (va = entry->vme_start; va < end_addr; va += PAGE_SIZE) {
-		if (vm_fault_wire_fast(map, va, entry) != KERN_SUCCESS)
-			(void) vm_fault(map, va, VM_PROT_NONE, TRUE,
-					FALSE, vm_fault_no_continuation);
-	}
-}
-
-/*
- *	vm_fault_unwire:
- *
- *	Unwire a range of virtual addresses in a map.
- */
-void vm_fault_unwire(
-	vm_map_t	map,
-	vm_map_entry_t	entry)
+	vm_map_entry_t	entry,
+	vm_offset_t	start,
+	vm_offset_t	end)
 {
 	vm_offset_t	va;
 	pmap_t		pmap;
-	vm_offset_t	end_addr = entry->vme_end;
+	vm_offset_t	end_addr = end;
 	vm_object_t	object;
 
 	pmap = vm_map_pmap(map);
@@ -1683,7 +1651,7 @@ void vm_fault_unwire(
 	 *	get their mappings from the physical map system.
 	 */
 
-	for (va = entry->vme_start; va < end_addr; va += PAGE_SIZE) {
+	for (va = start; va < end_addr; va += PAGE_SIZE) {
 		pmap_change_wiring(pmap, va, FALSE);
 
 		if (object == VM_OBJECT_NULL) {
@@ -1723,6 +1691,69 @@ void vm_fault_unwire(
 			vm_fault_cleanup(result_page->object, top_page);
 		}
 	}
+}
+
+/*
+ *	vm_fault_wire:
+ *
+ *	Wire down a range of virtual addresses in a map.
+ *
+ *	A page which cannot be brought in fails the whole entry: the wiring of
+ *	the pages before it is given back, and the error of the fault which
+ *	failed is returned.  Nothing may stay wired which is not there: when
+ *	such an entry is unwired later, vm_fault_unwire wants every page of it,
+ *	and the kernel would stop.
+ */
+kern_return_t vm_fault_wire(
+	vm_map_t	map,
+	vm_map_entry_t	entry)
+{
+
+	vm_offset_t	va;
+	pmap_t		pmap;
+	vm_offset_t	end_addr = entry->vme_end;
+	kern_return_t	kr;
+
+	pmap = vm_map_pmap(map);
+
+	/*
+	 *	Inform the physical mapping system that the
+	 *	range of addresses may not fault, so that
+	 *	page tables and such can be locked down as well.
+	 */
+
+	pmap_pageable(pmap, entry->vme_start, end_addr, FALSE);
+
+	/*
+	 *	We simulate a fault to get the page and enter it
+	 *	in the physical map.
+	 */
+
+	for (va = entry->vme_start; va < end_addr; va += PAGE_SIZE) {
+		kr = vm_fault_wire_fast(map, va, entry);
+		if (kr != KERN_SUCCESS)
+			kr = vm_fault(map, va, VM_PROT_NONE, TRUE,
+				      FALSE, vm_fault_no_continuation);
+		if (kr != KERN_SUCCESS) {
+			vm_fault_unwire_range(map, entry, entry->vme_start, va);
+			pmap_pageable(pmap, entry->vme_start, end_addr, TRUE);
+			return kr;
+		}
+	}
+
+	return KERN_SUCCESS;
+}
+
+/*
+ *	vm_fault_unwire:
+ *
+ *	Unwire a range of virtual addresses in a map.
+ */
+void vm_fault_unwire(
+	vm_map_t	map,
+	vm_map_entry_t	entry)
+{
+	vm_fault_unwire_range(map, entry, entry->vme_start, entry->vme_end);
 
 	/*
 	 *	Inform the physical mapping system that the range
@@ -1730,7 +1761,7 @@ void vm_fault_unwire(
 	 *	such may be unwired themselves.
 	 */
 
-	pmap_pageable(pmap, entry->vme_start, end_addr, TRUE);
+	pmap_pageable(vm_map_pmap(map), entry->vme_start, entry->vme_end, TRUE);
 }
 
 /*

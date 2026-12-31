@@ -435,6 +435,11 @@ kern_return_t vm_map(
  *	the indicated accesses.
  *
  *	[ To unwire the pages, specify VM_PROT_NONE. ]
+ *
+ *	The range is wired as a whole or not at all: a page which cannot be
+ *	brought in leaves nothing of this call wired and the error of that
+ *	page is returned, while memory which was wired before the call stays
+ *	wired.
  */
 kern_return_t vm_wire(const ipc_port_t port,
 		vm_map_t map,
@@ -474,8 +479,8 @@ kern_return_t vm_wire(const ipc_port_t port,
 	if (!priv && access != VM_PROT_NONE && map->size_wired + size > (8<<20))
 		return KERN_NO_ACCESS;
 
-	return vm_map_pageable(map, trunc_page(start), round_page(start+size),
-			       access, TRUE, TRUE);
+	return vm_map_pageable_whole(map, trunc_page(start),
+				     round_page(start+size), access);
 }
 
 kern_return_t vm_wire_all(const ipc_port_t port, vm_map_t map, vm_wire_t flags)
