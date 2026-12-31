@@ -441,7 +441,13 @@ vm_page_free_list_remove(struct vm_page_free_list *free_list,
 
 /*
  * Check whether the current thread may take pages from the reserve.
- * Unprivileged threads have to leave three quarters of it.
+ *
+ * Unprivileged threads may do so if their task is being terminated or will be
+ * soon, since they have to finish what they do in the kernel before all of its
+ * memory is released. They have to leave half of the reserve.
+ *
+ * Others may take a few pages if they had to wait and the reserve is open.
+ * They have to leave three quarters of it.
  */
 static boolean_t
 vm_page_seg_may_use_reserve(const struct vm_page_seg *seg)
@@ -452,6 +458,10 @@ vm_page_seg_may_use_reserve(const struct vm_page_seg *seg)
 
     if (!thread || thread->vm_privilege) {
         return TRUE;
+    }
+
+    if (!thread->task->active || thread->task->out_of_memory) {
+        return seg->nr_free_pages > (seg->min_free_pages / 2);
     }
 
     return vm_page_reserve_open
@@ -1351,6 +1361,51 @@ static unsigned long vm_page_search_time;
  * Number of pages to look at in one attempt.
  */
 #define VM_PAGE_MAX_KEPT 256
+
+/*
+ * Number of attempts in a row which end with no page left that can be evicted
+ * before memory counts as used up. This takes two seconds. Pages may just be
+ * busy, or on their way back from a memory manager which writes them to a slow
+ * disk.
+ */
+#define VM_PAGE_MAX_EXHAUSTED 40
+
+/*
+ * The present number, only used by the pageout daemon.
+ */
+static unsigned int vm_page_nr_exhausted;
+
+/*
+ * Pages of files which are in use are read again as soon as they have been
+ * evicted, and take the place of others. So while there is no room for internal
+ * pages, evicting pages only helps if more pages are free afterwards, by at
+ * least this share of the memory.
+ */
+#define VM_PAGE_PROGRESS_DENOM 1024
+
+/*
+ * How many pages were free when that was so for the last time, or 0. The
+ * first is for attempts, the second for the time below. Only used by the
+ * pageout daemon.
+ */
+static unsigned long vm_page_exhausted_free;
+static unsigned long vm_page_standstill_free;
+
+/*
+ * Number of seconds for which the pageout daemon has to wait before memory
+ * counts as used up although there are pages to evict. A memory manager may
+ * keep all pages that it is given, or need more memory to store them than it
+ * gets from the reserve. But it may also just have a slow disk, so the time
+ * starts again with any page that is freed. If there is no room for internal
+ * pages, more pages have to be free than before.
+ */
+#define VM_PAGE_STANDSTILL_USED_UP 30
+
+/*
+ * The time when the pageout daemon had to wait for the first time in a row,
+ * only used by itself.
+ */
+static unsigned long vm_page_standstill_time;
 
 /*
  * Check whether the default memory manager can store any internal page.
@@ -2275,10 +2330,13 @@ vm_page_queues_remove(struct vm_page *page)
  * If all segments are usable, resume pending unprivileged allocations
  * and return TRUE.
  *
+ * If no page can be evicted, the high threshold may never be reached. All
+ * that is above the minimum is usable then.
+ *
  * This function acquires vm_page_queue_free_lock, which is held on return.
  */
 static boolean_t
-vm_page_check_usable(void)
+vm_page_check_usable(boolean_t exhausted)
 {
     struct vm_page_seg *seg;
     boolean_t usable;
@@ -2290,7 +2348,8 @@ vm_page_check_usable(void)
         seg = vm_page_seg_get(i);
 
         simple_lock(&seg->lock);
-        usable = vm_page_seg_usable(seg);
+        usable = vm_page_seg_usable(seg)
+                 || (exhausted && (seg->nr_free_pages > seg->min_free_pages));
         simple_unlock(&seg->lock);
 
         if (!usable) {
@@ -2299,7 +2358,9 @@ vm_page_check_usable(void)
     }
 
     vm_page_external_laundry_count = -1;
+    vm_page_nr_exhausted = 0;
     vm_page_nr_standstill = 0;
+    vm_page_standstill_free = 0;
     vm_page_reserve_open = FALSE;
     vm_page_alloc_paused = FALSE;
     thread_wakeup(&vm_page_alloc_paused);
@@ -2363,20 +2424,22 @@ vm_page_balance(void)
         }
     }
 
-    return vm_page_check_usable();
+    return vm_page_check_usable(FALSE);
 }
 
 /*
  * Check whether to look for internal pages to evict. Without room for them
  * there are few, if any: the search is left until allocations have to wait,
- * and not repeated before a second has passed.
+ * and not repeated before a second has passed, except right before a task is
+ * terminated.
  */
 static boolean_t
 vm_page_may_evict_internal(boolean_t alloc_paused)
 {
     return vm_page_may_store_internal()
            || (IP_VALID(memory_manager_default) && alloc_paused
-               && ((elapsed_ticks - vm_page_search_time) >= hz));
+               && (((elapsed_ticks - vm_page_search_time) >= hz)
+                   || (vm_page_nr_exhausted == VM_PAGE_MAX_EXHAUSTED - 1)));
 }
 
 /*
@@ -2468,14 +2531,55 @@ vm_page_search_goes_on(void)
     return goes_on;
 }
 
+/*
+ * Check whether more pages are free than *NR_FREE, and keep their number there
+ * if so.
+ */
+static boolean_t
+vm_page_free_has_grown(unsigned long *nr_free)
+{
+    unsigned long now;
+
+    now = vm_page_mem_free();
+
+    if ((*nr_free != 0)
+        && (now <= (*nr_free
+                    + (vm_page_table_size() / VM_PAGE_PROGRESS_DENOM)))) {
+        return FALSE;
+    }
+
+    *nr_free = now;
+    return TRUE;
+}
+
+/*
+ * Have a task terminated, and start to count again.
+ *
+ * vm_page_queue_free_lock must be held.
+ */
+static void
+vm_page_memory_used_up(void)
+{
+    vm_page_nr_exhausted = 0;
+    vm_page_nr_standstill = 0;
+    vm_page_standstill_free = 0;
+    vm_pageout_oom_kill();
+}
+
 #define VM_PAGE_MAX_LAUNDRY   5
 #define VM_PAGE_MAX_EVICTIONS 5
 
 boolean_t
+vm_page_exhausted(void)
+{
+    return vm_page_nr_exhausted != 0;
+}
+
+boolean_t
 vm_page_evict(boolean_t *should_wait)
 {
-    boolean_t pause, evicted, alloc_paused, goes_on;
-    unsigned int i;
+    boolean_t pause, alloc_paused, exhausted;
+    unsigned int nr_evicted;
 
     *should_wait = TRUE;
 
@@ -2498,15 +2602,13 @@ vm_page_evict(boolean_t *should_wait)
         return FALSE;
     }
 
-    for (i = 0; i < VM_PAGE_MAX_EVICTIONS; i++) {
-        evicted = vm_page_evict_once(alloc_paused);
-
-        if (!evicted) {
+    for (nr_evicted = 0; nr_evicted < VM_PAGE_MAX_EVICTIONS; nr_evicted++) {
+        if (!vm_page_evict_once(alloc_paused)) {
             break;
         }
     }
 
-    goes_on = !evicted && vm_page_search_goes_on();
+    exhausted = (nr_evicted == 0) && !vm_page_search_goes_on();
 
     simple_lock(&vm_page_queue_free_lock);
 
@@ -2519,46 +2621,74 @@ vm_page_evict(boolean_t *should_wait)
          * No pageout, but some clean pages were freed, or not all pages
          * have been looked at. Start a complete scan again without waiting.
          */
-        if (evicted || goes_on) {
+        if (!exhausted) {
             *should_wait = FALSE;
             return FALSE;
         }
-
-        /*
-         * TODO Find out what could cause this and how to deal with it.
-         * This will likely require an out-of-memory killer.
-         */
-
-        {
-            static boolean_t warned = FALSE;
-
-            if (!warned) {
-                printf("vm_page warning: unable to recycle any page\n");
-                warned = 1;
-            }
-        }
+    } else {
+        exhausted = FALSE;
     }
 
     simple_unlock(&vm_page_queue_free_lock);
 
-    return vm_page_check_usable();
+    if (vm_page_check_usable(exhausted)) {
+        return TRUE;
+    }
+
+    if (!exhausted) {
+        vm_page_nr_exhausted = 0;
+        return FALSE;
+    }
+
+    if (vm_page_nr_exhausted == 0) {
+        vm_page_exhausted_free = 0;
+    }
+
+    if (vm_page_free_has_grown(&vm_page_exhausted_free)) {
+        vm_page_nr_exhausted = 0;
+    }
+
+    vm_page_nr_exhausted++;
+
+    if (vm_page_nr_exhausted == VM_PAGE_MAX_EXHAUSTED) {
+        vm_page_memory_used_up();
+    }
+
+    /* Some of those who wait may belong to a task which is being terminated. */
+    thread_wakeup(&vm_page_alloc_paused);
+
+    return FALSE;
 }
 
 void
 vm_page_standstill(void)
 {
+    boolean_t grown;
+
     if (!vm_page_alloc_paused) {
         vm_page_nr_standstill = 0;
+        vm_page_standstill_free = 0;
         return;
+    }
+
+    if (vm_page_nr_standstill == 0) {
+        grown = vm_page_free_has_grown(&vm_page_standstill_free);
+
+        if (grown || vm_page_may_store_internal()) {
+            vm_page_standstill_time = elapsed_ticks;
+        }
     }
 
     vm_page_nr_standstill++;
 
-    if (vm_page_nr_standstill <= VM_PAGE_STANDSTILL_OPEN) {
+    if ((elapsed_ticks - vm_page_standstill_time)
+        >= (VM_PAGE_STANDSTILL_USED_UP * hz)) {
+        vm_page_memory_used_up();
         return;
     }
 
-    if (vm_page_external_held_count != 0) {
+    if ((vm_page_nr_standstill > VM_PAGE_STANDSTILL_OPEN)
+        && (vm_page_external_held_count != 0)) {
         vm_page_reserve_open = TRUE;
         thread_wakeup(&vm_page_alloc_paused);
     }

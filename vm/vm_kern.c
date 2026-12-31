@@ -400,7 +400,7 @@ retry:
 
 		if (attempts == 0) {
 			attempts++;
-			slab_collect();
+			slab_collect(FALSE);
 			goto retry;
 		}
 
@@ -474,7 +474,7 @@ retry:
 
 		if (attempts == 0) {
 			attempts++;
-			slab_collect();
+			slab_collect(FALSE);
 			goto retry;
 		}
 
@@ -605,7 +605,7 @@ retry:
 
 		if (attempts == 0) {
 			attempts++;
-			slab_collect();
+			slab_collect(FALSE);
 			goto retry;
 		}
 
