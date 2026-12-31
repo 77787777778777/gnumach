@@ -286,6 +286,7 @@ USER_TESTS := \
 	tests/test-intr-port-refs \
 	tests/test-device-intr \
 	tests/test-vm-wire-fails \
+	tests/test-vm-wired-writeback \
 	tests/test-clock-rate \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
@@ -307,6 +308,8 @@ USER_TESTS_CLEAN = $(subst tests/,clean-,$(USER_TESTS))
 # more processors asked for than there are.
 tests/test-default-pset-cpus: QEMU_SMP = 4
 tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
+# Here one thread writes to a page while another one asks for it.
+tests/test-vm-wired-writeback.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 
