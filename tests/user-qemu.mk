@@ -196,6 +196,9 @@ QEMU_OPTS += -cpu core2duo-v1
 endif
 endif
 
+# A reply can wake another processor.
+tests/test-reply-handoff.iso: GNUMACH_ARGS += default_pset_cpus=100
+
 if enable_smp
 QEMU_SMP = 2
 QEMU_OPTS += -smp $(QEMU_SMP)
@@ -312,6 +315,7 @@ USER_TESTS := \
 	tests/test-vm-copy-shared \
 	tests/test-vm-copy-stop \
 	tests/test-msg-rcv-buffer \
+	tests/test-reply-handoff \
 	tests/test-quantum-rotation \
 	tests/test-thread-run-time \
 	tests/test-oolports \
