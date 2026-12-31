@@ -1618,17 +1618,13 @@ thread_t choose_pset_thread(
 	if (myprocessor->state == PROCESSOR_RUNNING) {
 	    myprocessor->state = PROCESSOR_IDLE;
 	    /*
-	     *	XXX Until it goes away, put master on end of queue, others
-	     *	XXX on front so master gets used last.
+	     *	Put it on front: of all the idle processors, this one still
+	     *	looks for work, and takes it without an interrupt.  When it
+	     *	has stopped looking, the master goes to the end of the
+	     *	queue.  See idle_look_for_work.
 	     */
-	    if (myprocessor == master_processor) {
-		queue_enter(&(pset->idle_queue), myprocessor,
+	    queue_enter_first(&(pset->idle_queue), myprocessor,
 			processor_t, processor_queue);
-	    }
-	    else {
-		queue_enter_first(&(pset->idle_queue), myprocessor,
-			processor_t, processor_queue);
-	    }
 
 	    pset->idle_count++;
 	}
@@ -1702,7 +1698,30 @@ static boolean_t idle_look_for_work(int mycpu)
 	processor->looking = FALSE;
 	__sync_synchronize();
 
-	return i < IDLE_LOOKS;
+	if (i < IDLE_LOOKS)
+		return TRUE;
+
+	/*
+	 *	From now on it has to be woken up like the others.
+	 *	XXX Until it goes away, put master on end of queue, others
+	 *	XXX on front so master gets used last.
+	 */
+	if (processor == master_processor) {
+		processor_set_t pset = processor->processor_set;
+		spl_t		s = splsched();
+
+		pset_idle_lock();
+		if (processor->state == PROCESSOR_IDLE) {
+			queue_remove(&pset->idle_queue, processor,
+				processor_t, processor_queue);
+			queue_enter(&pset->idle_queue, processor,
+				processor_t, processor_queue);
+		}
+		pset_idle_unlock();
+		splx(s);
+	}
+
+	return FALSE;
 }
 #endif	/* NCPUS > 1 && POWER_SAVE */
 
