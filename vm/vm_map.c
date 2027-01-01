@@ -4424,11 +4424,19 @@ retry:
 					goto error;
 				}
 
+				/*
+				 *	The page is in an object below this
+				 *	one.  Objects are locked from the top
+				 *	down, so unlock that one first.  It
+				 *	keeps the page, which is busy.
+				 */
 				if (top_page != VM_PAGE_NULL) {
+					vm_object_unlock(m->object);
 					vm_object_lock(src_object);
 					VM_PAGE_FREE(top_page);
 					vm_object_paging_end(src_object);
 					vm_object_unlock(src_object);
+					vm_object_lock(m->object);
 				 }
 
 				 /*
