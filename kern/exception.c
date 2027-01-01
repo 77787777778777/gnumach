@@ -630,7 +630,8 @@ exception_raise(
 
 	/* optimized ipc_right_copyout */
 
-	entry->ie_bits = gen | (MACH_PORT_TYPE_SEND_ONCE | 1);
+	entry->ie_bits = gen | MACH_PORT_TYPE_SEND_ONCE;
+	entry->ie_urefs = 1;
     }
 
 	entry->ie_object = (ipc_object_t) reply_port;

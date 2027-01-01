@@ -521,7 +521,7 @@ mach_msg_trap(
 			if (IE_BITS_TYPE (bits) != MACH_PORT_TYPE_SEND)
 				goto abort_request_copyin;
 
-			assert(IE_BITS_UREFS(bits) > 0);
+			assert(entry->ie_urefs > 0);
 
 			dest_port = (ipc_port_t) entry->ie_object;
 			assert(dest_port != IP_NULL);
@@ -640,7 +640,7 @@ mach_msg_trap(
 
 			assert(IE_BITS_TYPE(entry->ie_bits) ==
 						MACH_PORT_TYPE_SEND_ONCE);
-			assert(IE_BITS_UREFS(entry->ie_bits) == 1);
+			assert(entry->ie_urefs == 1);
 			assert((entry->ie_bits & IE_BITS_MAREQUEST) == 0);
 
 			if (entry->ie_request != 0)
@@ -1017,7 +1017,8 @@ mach_msg_trap(
 
 			/* optimized ipc_right_copyout */
 
-			entry->ie_bits = gen | (MACH_PORT_TYPE_SEND_ONCE | 1);
+			entry->ie_bits = gen | MACH_PORT_TYPE_SEND_ONCE;
+			entry->ie_urefs = 1;
 		    }
 
 			assert(MACH_PORT_NAME_VALID(reply_name));

@@ -129,8 +129,6 @@ mach_port_names_helper(
 
 			bits &= ~(IE_BITS_TYPE_MASK|IE_BITS_MAREQUEST);
 			bits |= MACH_PORT_TYPE_DEAD_NAME;
-			if (request != 0)
-				bits++;
 			request = 0;
 		}
 	}
@@ -693,7 +691,7 @@ mach_port_deallocate(
 
 	bits = entry->ie_bits;
 	if (IE_BITS_TYPE(bits) == MACH_PORT_TYPE_SEND &&
-	    IE_BITS_UREFS(bits) > 0 &&
+	    entry->ie_urefs > 0 &&
 	    (bits & IE_BITS_MAREQUEST) == 0 &&
 	    entry->ie_request == 0) {
 		ipc_port_t port = (ipc_port_t) entry->ie_object;
@@ -702,9 +700,9 @@ mach_port_deallocate(
 		ip_lock(port);
 		if (ip_active(port)) {
 			assert(port->ip_srights > 0);
-			if (IE_BITS_UREFS(bits) > 1) {
-				if (!MACH_PORT_UREFS_TOPPED(IE_BITS_UREFS(bits)))
-					entry->ie_bits = bits - 1; /* decrement urefs */
+			if (entry->ie_urefs > 1) {
+				if (!MACH_PORT_UREFS_TOPPED(entry->ie_urefs))
+					entry->ie_urefs--;
 				ip_unlock(port);
 				is_write_unlock(space);
 				counter(c_port_dealloc_fast++);
@@ -772,7 +770,7 @@ mach_port_get_refs(
 		return KERN_INVALID_VALUE;
 
 	/* Read-lock fast path, mirroring mach_port_type: urefs come
-	 * straight from ie_bits.  SEND / SEND_ONCE queries need a
+	 * straight from the entry.  SEND / SEND_ONCE queries need a
 	 * live port (dead ones convert under the write lock); a
 	 * mismatched queried right answers 0 without the liveness
 	 * test, since it does not depend on port liveness. */
@@ -795,7 +793,7 @@ mach_port_get_refs(
 
 				    case MACH_PORT_RIGHT_DEAD_NAME:
 				    case MACH_PORT_RIGHT_SEND:
-					*urefsp = IE_BITS_UREFS(bits);
+					*urefsp = entry->ie_urefs;
 					break;
 
 				    default:

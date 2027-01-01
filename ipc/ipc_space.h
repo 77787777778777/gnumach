@@ -206,7 +206,8 @@ ipc_entry_get(
 
 	/*
 	 *	Initialize the new entry.  We need only
-	 *	increment the generation number and clear ie_request.
+	 *	increment the generation number and clear ie_request
+	 *	and ie_urefs.
 	 */
 
     {
@@ -216,6 +217,7 @@ ipc_entry_get(
 	gen = free_entry->ie_bits + IE_BITS_GEN_ONE;
 	free_entry->ie_bits = gen;
 	free_entry->ie_request = 0;
+	free_entry->ie_urefs = 0;
 	new_name = MACH_PORT_MAKE(free_entry->ie_name, gen);
     }
 

@@ -15,9 +15,10 @@
  */
 
 /*
- *  The count of user references of a send right stops at its top: copies
- *  of the right which arrive after that are not counted.  Releasing them
- *  must not count the name away while references to it are still held.
+ *  The user references of a right are counted exactly, also where there are
+ *  more than 16 bits can hold.  The count stops at its top: copies of the
+ *  right which arrive after that are not counted.  Releasing them must not
+ *  count the name away while references to it are still held.
  */
 
 #include <mach/message.h>
@@ -30,10 +31,13 @@
 #include <mach_port.user.h>
 
 /* Where the kernel stops counting the references of a send right.  */
-#define TOP		65534
+#define TOP		0x7ffffffe
 
-/* Copies of a right received in each check: more than are counted.  */
-#define RECEIVED	(TOP + 100)
+/* Copies of a right which a server lets wait: more than 16 bits hold.  */
+#define WAITING		65634
+
+/* Copies received when the count is at its top.  */
+#define RECEIVED	100
 
 struct right_msg
 {
@@ -128,6 +132,23 @@ receive_copies (mach_port_t inbox, mach_port_t port, int count)
     }
 }
 
+/* Bring the count of the send right PORT, of which there is one reference,
+   to its top, and receive more copies.  */
+static void
+fill (mach_port_t inbox, mach_port_t port)
+{
+  int err;
+
+  err = mach_port_mod_refs (mach_task_self (), port, MACH_PORT_RIGHT_SEND,
+                            TOP);
+  ASSERT (err == KERN_UREFS_OVERFLOW, "the count went beyond its top");
+  err = mach_port_mod_refs (mach_task_self (), port, MACH_PORT_RIGHT_SEND,
+                            TOP - 1);
+  ASSERT_RET (err, "mach_port_mod_refs to the top");
+  receive_copies (inbox, port, RECEIVED);
+  ASSERT (refs (port, MACH_PORT_RIGHT_SEND) == TOP, "the count did not stop");
+}
+
 /* NAME no longer names the right.  The name itself may be in use again at
    once: here, every call of the kernel takes a new reply port.  */
 static void
@@ -142,32 +163,51 @@ check_gone (mach_port_t name)
           "releasing all references did not remove the right");
 }
 
-/* What a server does which lets messages wait: it holds one reference of
-   its own, receives more copies than are counted, and releases one for
-   each copy.  Its own must be left.  */
+/* Release COUNT references of the send right PORT one by one.  One more must
+   be left.  */
 static void
-test_release_each_copy (mach_port_t inbox)
+release_copies (mach_port_t port, int count)
 {
-  mach_port_t holder, port = send_only (&holder);
   mach_port_type_t type = 0;
   int failed = 0;
   int err;
 
-  receive_copies (inbox, port, RECEIVED);
-  ASSERT (refs (port, MACH_PORT_RIGHT_SEND) == TOP, "the count did not stop");
-
-  for (int i = 0; i < RECEIVED; i++)
+  for (int i = 0; i < count; i++)
     {
       err = mach_port_deallocate (mach_task_self (), port);
       if (err != KERN_SUCCESS && failed++ == 0)
-        printf ("release %d of %d failed: %s\n", i + 1, RECEIVED, e2s (err));
+        printf ("release %d of %d failed: %s\n", i + 1, count, e2s (err));
     }
 
   err = mach_port_type (mach_task_self (), port, &type);
   ASSERT (err == KERN_SUCCESS && type == MACH_PORT_TYPE_SEND,
           "our own right is gone");
   ASSERT (failed == 0, "releasing a received copy failed");
-  printf ("release of each copy: the name stands\n");
+}
+
+/* What a server does which lets messages wait: it holds one reference of
+   its own, receives a copy with each message, and releases one for each
+   copy.  Its own must be left.  */
+static void
+test_release_each_copy (mach_port_t inbox)
+{
+  mach_port_t holder, port = send_only (&holder);
+  int err;
+
+  receive_copies (inbox, port, WAITING);
+  printf ("%d copies and our own: the count is %u\n", WAITING,
+          refs (port, MACH_PORT_RIGHT_SEND));
+  ASSERT (refs (port, MACH_PORT_RIGHT_SEND) == WAITING + 1,
+          "not every copy was counted");
+  release_copies (port, WAITING);
+  ASSERT (refs (port, MACH_PORT_RIGHT_SEND) == 1, "not every release counted");
+  printf ("release of each copy: our own is left\n");
+
+  /* More copies than can be counted.  */
+  fill (inbox, port);
+  release_copies (port, RECEIVED);
+  ASSERT (refs (port, MACH_PORT_RIGHT_SEND) == TOP, "a release counted down");
+  printf ("release at the top: the name stands\n");
 
   err = mach_port_destroy (mach_task_self (), holder);
   ASSERT_RET (err, "destroying the holder");
@@ -181,7 +221,7 @@ test_other_releases (mach_port_t inbox)
   struct right_msg both;
   int err;
 
-  receive_copies (inbox, port, RECEIVED);
+  fill (inbox, port);
 
   err = mach_port_mod_refs (mach_task_self (), port, MACH_PORT_RIGHT_SEND, -1);
   ASSERT_RET (err, "mach_port_mod_refs -1");
@@ -224,7 +264,7 @@ test_dead_name (mach_port_t inbox)
   mach_port_type_t type;
   int err;
 
-  receive_copies (inbox, port, RECEIVED);
+  fill (inbox, port);
   err = mach_port_destroy (mach_task_self (), holder);
   ASSERT_RET (err, "destroying the port");
   err = mach_port_type (mach_task_self (), port, &type);
