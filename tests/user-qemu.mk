@@ -311,6 +311,7 @@ USER_TESTS := \
 	tests/test-oolports \
 	tests/test-msg-dead-right \
 	tests/test-vm-partial-free \
+	tests/test-vm-copy-in-place \
 	tests/test-vm-fault-unmap-race \
 	tests/test-msg-same-queue \
 	tests/test-receive-race \
@@ -378,6 +379,9 @@ tests/test-com-output: QEMU_OPTS += -serial null
 
 # A device that interrupts when it is told to.
 tests/test-device-intr: QEMU_OPTS += -device edu
+
+# In this one, a thread writes to memory while another one makes copies of it.
+tests/test-vm-copy-in-place.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 # This one wires a region again and again for two seconds while two threads
 # read it, and the emulated machine is slow.
