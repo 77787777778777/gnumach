@@ -326,6 +326,7 @@ USER_TESTS := \
 	tests/test-vm-wire-fails \
 	tests/test-clock-rate \
 	tests/test-intr-orphan \
+	tests/test-intr-share \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
 	tests/test-thread-switch \
@@ -348,6 +349,7 @@ USER_TESTS := \
 
 # One network card, whose interrupt line the test raises itself.
 tests/test-intr-orphan: QEMU_OPTS += -nic none -device e1000e
+tests/test-intr-share: QEMU_OPTS += -nic none -device e1000e
 
 # The keyboard and display driver.
 if !PLATFORM_xen
