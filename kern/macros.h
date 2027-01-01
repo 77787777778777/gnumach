@@ -56,9 +56,15 @@
 
 #define P2ALIGNED(x, a)     (((x) & ((a) - 1)) == 0)
 #define ISP2(x)             P2ALIGNED(x, x)
-#define P2ALIGN(x, a)       ((x) & -(a))
-#define P2ROUND(x, a)       (-(-(x) & -(a)))
-#define P2END(x, a)         (-(~(x) & -(a)))
+
+/*
+ * The alignment is converted to the type of the value before it is negated.
+ * If it were unsigned and narrower, the upper bits of the value would be
+ * lost.
+ */
+#define P2ALIGN(x, a)       ((x) & -(typeof(x))(a))
+#define P2ROUND(x, a)       (-(-(x) & -(typeof(x))(a)))
+#define P2END(x, a)         (-(~(x) & -(typeof(x))(a)))
 
 #define structof(ptr, type, member) \
     ((type *)((char *)(ptr) - offsetof(type, member)))
