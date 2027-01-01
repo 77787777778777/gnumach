@@ -36,6 +36,7 @@
 #include <mach/task_special_ports.h>
 #include <mach/thread_special_ports.h>
 #include <vm/vm_kern.h>
+#include <vm/vm_map.h>
 #include <kern/counters.h>
 #include <kern/debug.h>
 #include <kern/kalloc.h>
@@ -160,7 +161,8 @@ ipc_task_disable(
 /*
  *	Routine:	ipc_task_terminate
  *	Purpose:
- *		Clean up and destroy a task's IPC state.
+ *		Clean up and destroy a task's IPC state,
+ *		and the contents of its address space.
  *	Conditions:
  *		Nothing locked.  The task must be suspended.
  *		(Or the current thread must be in the task.)
@@ -201,6 +203,16 @@ ipc_task_terminate(
 	/* destroy the space, leaving just a reference for it */
 
 	ipc_space_destroy(task->itk_space);
+
+	/*
+	 *	Give the memory back before the kernel port dies.  That port
+	 *	tells others that the task has ended, and they may need the
+	 *	memory at once, or write to what they had in common with the
+	 *	task and would copy it then.
+	 */
+
+	(void) vm_map_remove(task->map, vm_map_min(task->map),
+			     vm_map_max(task->map));
 
 	/* destroy the kernel port */
 

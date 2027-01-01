@@ -295,6 +295,7 @@ USER_TESTS := \
 	tests/test-write-protect \
 	tests/test-wire-future \
 	tests/test-vm-copy-reuse \
+	tests/test-task-end-memory \
 	tests/test-vm-copy-zero \
 	tests/test-vm-copy-shadow \
 	tests/test-vm-copy-unavailable \
@@ -388,6 +389,8 @@ tests/test-vm-copy-shadow: QEMU_SMP = 4
 tests/test-vm-copy-shadow.iso: GNUMACH_ARGS += default_pset_cpus=4
 # In this one, two threads touch the same page at a time.
 tests/test-vm-fault-wakeup.iso: GNUMACH_ARGS += default_pset_cpus=2
+# The end of a task is seen on another processor.
+tests/test-task-end-memory.iso: GNUMACH_ARGS += default_pset_cpus=2
 # These use up the memory.
 tests/test-vm-copy-unavailable: QEMU_OPTS += -m 512
 tests/test-vm-copy-zero: QEMU_OPTS += -m 512
