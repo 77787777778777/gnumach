@@ -86,8 +86,12 @@
 #define round_page(x)	((vm_offset_t)((((vm_offset_t)(x)) + PAGE_MASK) & ~PAGE_MASK))
 #define trunc_page(x)	((vm_offset_t)(((vm_offset_t)(x)) & ~PAGE_MASK))
 
-#define round_phys(x)	((phys_addr_t)((((phys_addr_t)(x)) + PAGE_MASK) & ~PAGE_MASK))
-#define trunc_phys(x)	((phys_addr_t)(((phys_addr_t)(x)) & ~PAGE_MASK))
+/*
+ *	A physical address can be wider than PAGE_MASK, whose complement
+ *	must have all the upper bits set.
+ */
+#define round_phys(x)	((phys_addr_t)((((phys_addr_t)(x)) + PAGE_MASK) & ~(phys_addr_t)PAGE_MASK))
+#define trunc_phys(x)	((phys_addr_t)(((phys_addr_t)(x)) & ~(phys_addr_t)PAGE_MASK))
 
 /*
  *	Determine whether an address is page-aligned, or a count is
