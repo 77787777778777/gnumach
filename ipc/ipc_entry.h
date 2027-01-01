@@ -60,25 +60,26 @@ typedef struct ipc_entry {
 	struct ipc_object *ie_object;
 	union {
 		struct ipc_entry *next_free;
-		/*XXX ipc_port_request_index_t request;*/
-		unsigned int request;
+		struct {
+			/*XXX ipc_port_request_index_t request;*/
+			unsigned int request;
+			mach_port_urefs_t urefs;	/* user references */
+		} used;
 	} index;
 } *ipc_entry_t;
 
 #define	IE_NULL		((ipc_entry_t) 0)
 
-#define	ie_request	index.request
+#define	ie_request	index.used.request
+#define	ie_urefs	index.used.urefs
 #define	ie_next_free	index.next_free
-
-#define	IE_BITS_UREFS_MASK	0x0000ffff	/* 16 bits of user-reference */
-#define	IE_BITS_UREFS(bits)	((bits) & IE_BITS_UREFS_MASK)
 
 #define	IE_BITS_TYPE_MASK	0x001f0000	/* 5 bits of capability type */
 #define	IE_BITS_TYPE(bits)	((bits) & IE_BITS_TYPE_MASK)
 
 #define	IE_BITS_MAREQUEST	0x00200000	/* 1 bit for msg-accepted */
 
-#define	IE_BITS_RIGHT_MASK	0x003fffff	/* relevant to the right */
+#define	IE_BITS_RIGHT_MASK	0x003f0000	/* relevant to the right */
 
 #if PORT_GENERATIONS
 #error "not supported"

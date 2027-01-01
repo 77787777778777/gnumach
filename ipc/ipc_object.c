@@ -165,7 +165,8 @@ ipc_object_alloc_dead(
 	/* null object, MACH_PORT_TYPE_DEAD_NAME, 1 uref */
 
 	assert(entry->ie_object == IO_NULL);
-	entry->ie_bits |= MACH_PORT_TYPE_DEAD_NAME | 1;
+	entry->ie_bits |= MACH_PORT_TYPE_DEAD_NAME;
+	entry->ie_urefs = 1;
 
 	is_write_unlock(space);
 	return KERN_SUCCESS;
@@ -205,7 +206,8 @@ ipc_object_alloc_dead_name(
 	/* null object, MACH_PORT_TYPE_DEAD_NAME, 1 uref */
 
 	assert(entry->ie_object == IO_NULL);
-	entry->ie_bits |= MACH_PORT_TYPE_DEAD_NAME | 1;
+	entry->ie_bits |= MACH_PORT_TYPE_DEAD_NAME;
+	entry->ie_urefs = 1;
 
 	is_write_unlock(space);
 	return KERN_SUCCESS;
@@ -264,7 +266,8 @@ ipc_object_alloc(
 		return kr;
 	}
 
-	entry->ie_bits |= type | urefs;
+	entry->ie_bits |= type;
+	entry->ie_urefs = urefs;
 	entry->ie_object = object;
 
 	io_lock_init(object);
@@ -337,7 +340,8 @@ ipc_object_alloc_name(
 		return KERN_NAME_EXISTS;
 	}
 
-	entry->ie_bits |= type | urefs;
+	entry->ie_bits |= type;
+	entry->ie_urefs = urefs;
 	entry->ie_object = object;
 
 	io_lock_init(object);

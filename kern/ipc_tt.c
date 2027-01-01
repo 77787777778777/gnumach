@@ -607,7 +607,7 @@ self_copyout_send(
 		 * future srights-accounting change cannot silently
 		 * skip the notification. */
 		if (port->ip_srights <= 1 ||
-		    IE_BITS_UREFS(bits) + 1 >= MACH_PORT_UREFS_MAX) {
+		    entry->ie_urefs + 1 >= MACH_PORT_UREFS_MAX) {
 			ip_unlock(port);
 			is_write_unlock(space);
 			ipc_port_release_send(port);
@@ -618,7 +618,7 @@ self_copyout_send(
 		port->ip_srights--;
 		ip_release(port);
 		ip_unlock(port);
-		entry->ie_bits = bits + 1;
+		entry->ie_urefs++;
 
 		is_write_unlock(space);
 		counter(c_self_copyout_fast++);
@@ -661,7 +661,8 @@ self_copyout_send(
 
 	entry->ie_name = name;
 	ipc_reverse_insert(space, (ipc_object_t) port, entry);
-	entry->ie_bits = bits | (MACH_PORT_TYPE_SEND | 1);
+	entry->ie_bits = bits | MACH_PORT_TYPE_SEND;
+	entry->ie_urefs = 1;
 
 	is_write_unlock(space);
 	counter(c_self_copyout_fast++);

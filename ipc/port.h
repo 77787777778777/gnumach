@@ -74,7 +74,11 @@
 typedef mach_port_name_t mach_port_gen_t;	/* generation numbers */
 
 
-#define	MACH_PORT_UREFS_MAX	((mach_port_urefs_t) ((1 << 16) - 1))
+/*
+ *	The largest count which mach_port_mod_refs, whose argument is
+ *	signed, can still take away in one call.
+ */
+#define	MACH_PORT_UREFS_MAX	((mach_port_urefs_t) 0x7fffffff)
 
 #define	MACH_PORT_UREFS_OVERFLOW(urefs, delta)				\
 		(((delta) > 0) &&					\
