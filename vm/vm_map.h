@@ -135,11 +135,6 @@ struct vm_map_entry {
 	vm_prot_t		wired_access;	/* wiring access types, as accepted
 						   by vm_map_pageable; used on wiring
 						   scans when protection != VM_PROT_NONE */
-	struct vm_map_entry     *projected_on;  /* 0 for normal map entry
-           or persistent kernel map projected buffer entry;
-           -1 for non-persistent kernel map projected buffer entry;
-           pointer to corresponding kernel map entry for user map
-           projected buffer entry */
 };
 
 typedef struct vm_map_entry	*vm_map_entry_t;

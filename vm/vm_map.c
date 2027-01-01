@@ -605,7 +605,6 @@ void vm_map_deallocate(vm_map_t map)
 	}
 
 	/* If no more references, call vm_map_delete without locking the map */
-	projected_buffer_collect(map);
 	(void) vm_map_delete(map, map->min_offset, map->max_offset);
 
 	pmap_destroy(map->pmap);
@@ -907,8 +906,7 @@ kern_return_t vm_map_find_entry(
 	    (entry->inheritance == VM_INHERIT_DEFAULT) &&
 	    (entry->protection == protection) &&
 	    (entry->max_protection == max_protection) &&
-	    (entry->wired_count != 0) &&
-	    (entry->projected_on == 0)) {
+	    (entry->wired_count != 0)) {
 		/*
 		 *	Because this is a special case,
 		 *	we don't need to use vm_object_coalesce.
@@ -938,7 +936,6 @@ kern_return_t vm_map_find_entry(
 
 		new_entry->in_transition = FALSE;
 		new_entry->needs_wakeup = FALSE;
-		new_entry->projected_on = 0;
 
 		/*
 		 *	Insert the new entry into the list
@@ -1157,8 +1154,7 @@ MACRO_END
 	    (entry->inheritance == inheritance) &&
 	    (entry->protection == cur_protection) &&
 	    (entry->max_protection == max_protection) &&
-	    (entry->wired_count == 0) &&
-	    (entry->projected_on == 0)) {
+	    (entry->wired_count == 0)) {
 		if (vm_object_coalesce(entry->object.vm_object,
 				object,
 				entry->offset,
@@ -1196,8 +1192,7 @@ MACRO_END
 	    (next_entry->inheritance == inheritance) &&
 	    (next_entry->protection == cur_protection) &&
 	    (next_entry->max_protection == max_protection) &&
-	    (next_entry->wired_count == 0) &&
-	    (next_entry->projected_on == 0)) {
+	    (next_entry->wired_count == 0)) {
 		if (vm_object_coalesce(object,
 			next_entry->object.vm_object,
 			offset,
@@ -1254,7 +1249,6 @@ MACRO_END
 
 	new_entry->in_transition = FALSE;
 	new_entry->needs_wakeup = FALSE;
-	new_entry->projected_on = 0;
 
 	/*
 	 *	Insert the new entry into the list
@@ -2435,16 +2429,6 @@ void vm_map_entry_delete(
 	e = entry->vme_end;
 	size = e - s;
 
-	/*Check if projected buffer*/
-	if (map != kernel_map && entry->projected_on != 0) {
-	  /*Check if projected kernel entry is persistent;
-	    may only manipulate directly if it is*/
-	  if (entry->projected_on->projected_on == 0)
-	    entry->wired_count = 0;    /*Avoid unwire fault*/
-	  else
-	    return;
-	}
-
 	/*
 	 *	Get the object.    Null objects cannot have pmap entries.
 	 */
@@ -3384,7 +3368,6 @@ kern_return_t vm_map_copyout(
 		entry->inheritance = VM_INHERIT_DEFAULT;
 		entry->protection = VM_PROT_DEFAULT;
 		entry->max_protection = VM_PROT_ALL;
-		entry->projected_on = 0;
 
 		/*
 		 * If the entry is now wired,
@@ -3689,7 +3672,6 @@ create_object:
 	entry->inheritance = VM_INHERIT_DEFAULT;
 	entry->protection = VM_PROT_DEFAULT;
 	entry->max_protection = VM_PROT_ALL;
-	entry->projected_on = 0;
 
 	vm_object_lock(object);
 
@@ -5010,24 +4992,14 @@ vm_map_t vm_map_fork(vm_map_t old_map)
 
 			new_entry = vm_map_entry_create(new_map);
 
-			if (old_entry->projected_on != 0) {
-			  /*
-			   *   If entry is projected buffer, clone the
-                           *   entry exactly.
-                           */
+			/*
+			 *	Clone the entry, using object ref from above.
+			 *	Mark both entries as shared.
+			 */
 
-			  vm_map_entry_copy_full(new_entry, old_entry);
-
-			} else {
-			  /*
-			   *	Clone the entry, using object ref from above.
-			   *	Mark both entries as shared.
-			   */
-
-			  vm_map_entry_copy(new_entry, old_entry);
-			  old_entry->is_shared = TRUE;
-			  new_entry->is_shared = TRUE;
-			}
+			vm_map_entry_copy(new_entry, old_entry);
+			old_entry->is_shared = TRUE;
+			new_entry->is_shared = TRUE;
 
 			/*
 			 *	Insert the entry into the new map -- we
@@ -5643,9 +5615,7 @@ vm_map_coalesce_entry(
 	    (prev->max_protection != entry->max_protection) ||
 	    (prev->needs_copy != entry->needs_copy) ||
 	    (prev->in_transition || entry->in_transition) ||
-	    (prev->wired_count != entry->wired_count) ||
-	    (prev->projected_on != 0) ||
-	    (entry->projected_on != 0))
+	    (prev->wired_count != entry->wired_count))
 		return FALSE;
 
 	prev_size = prev->vme_end - prev->vme_start;
