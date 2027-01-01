@@ -1627,15 +1627,23 @@ kern_return_t thread_info(
 	if (flavor == THREAD_BASIC_INFO) {
 	    thread_basic_info_t	basic_info;
 
-	    /* Allow *thread_info_count to be smaller than the provided amount
-	     * that does not contain the new time_value64_t fields as some
-	     * callers might not know about them yet. */
-
-	    if (*thread_info_count <
-			    THREAD_BASIC_INFO_COUNT - 3 * sizeof(time_value64_t)/sizeof(natural_t))
-		return KERN_INVALID_ARGUMENT;
+	    /* Callers predating the time_value64_t fields (for example
+	     * libproc2 in procps-ng) pass the legacy count that ends after
+	     * sleep_time.  That prefix is at the same offsets in the
+	     * extended struct, so serve it; only reject counts that could
+	     * not even hold the legacy fields. */
 
 	    basic_info = (thread_basic_info_t) thread_info_out;
+
+	    {
+		natural_t legacy_count =
+		    (natural_t)(((char *)&basic_info->creation_time
+				 - (char *)basic_info)
+				/ sizeof(natural_t));
+
+		if (*thread_info_count < legacy_count)
+		    return KERN_INVALID_ARGUMENT;
+	    }
 
 	    s = splsched();
 	    thread_lock(thread);
@@ -1658,7 +1666,17 @@ kern_return_t thread_info(
 	    basic_info->cur_priority	= thread->sched_pri;
 	    time_value64_t creation_time;
 	    read_time_stamp(&thread->creation_time, &creation_time);
-	    TIME_VALUE64_TO_TIME_VALUE(&creation_time, &basic_info->creation_time);
+
+	    /* creation_time sits beyond the legacy fields; only write it
+	     * (and the time_value64_t fields) when the caller's buffer
+	     * actually holds them, since MIG copies exactly the count we
+	     * report back. */
+	    if (*thread_info_count >= (natural_t)
+			(((char *)&basic_info->user_time64
+			  - (char *)basic_info) / sizeof(natural_t))) {
+		TIME_VALUE64_TO_TIME_VALUE(&creation_time,
+					   &basic_info->creation_time);
+	    }
 
 	    if (*thread_info_count == THREAD_BASIC_INFO_COUNT) {
 		/* Copy new time_value64_t fields */
@@ -1675,7 +1693,6 @@ kern_return_t thread_info(
 	    basic_info->cpu_usage = thread->cpu_usage /
 					(TIMER_RATE/TH_USAGE_SCALE);
 	    basic_info->cpu_usage = (basic_info->cpu_usage * 3) / 5;
-
 	    flags = 0;
 	    if (thread->state & TH_SWAPPED)
 		flags |= TH_FLAGS_SWAPPED;
