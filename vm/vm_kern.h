@@ -38,16 +38,6 @@
 #include <vm/pmap.h>
 #include <vm/vm_map.h>
 
-extern kern_return_t    projected_buffer_allocate(vm_map_t, vm_size_t, int,
-						  vm_offset_t *, vm_offset_t *,
-						  vm_prot_t, vm_inherit_t);
-extern kern_return_t    projected_buffer_deallocate(vm_map_t, vm_offset_t,
-						    vm_offset_t);
-extern kern_return_t    projected_buffer_map(vm_map_t, vm_offset_t, vm_size_t,
-					     vm_offset_t *, vm_prot_t,
-					     vm_inherit_t);
-extern kern_return_t    projected_buffer_collect(vm_map_t);
-
 extern void		kmem_init(vm_offset_t, vm_offset_t);
 
 extern kern_return_t	kmem_alloc(vm_map_t, vm_offset_t *, vm_size_t);
@@ -79,11 +69,6 @@ copyoutmap (vm_map_t map, char *fromaddr, char *toaddr, int length);
 extern vm_map_t	kernel_map;
 extern vm_map_t	kernel_pageable_map;
 extern vm_map_t ipc_kernel_map;
-
-extern boolean_t projected_buffer_in_range(
-        vm_map_t map,
-        vm_offset_t start,
-		vm_offset_t end);
 
 extern void kmem_alloc_pages(
 	vm_object_t	object,

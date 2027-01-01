@@ -141,11 +141,6 @@ kern_return_t vm_inherit(
                 return(KERN_INVALID_ARGUMENT);
         }
 
-	/*Check if range includes projected buffer;
-	  user is not allowed direct manipulation in that case*/
-	if (projected_buffer_in_range(map, start, start+size))
-		return(KERN_INVALID_ARGUMENT);
-
 	return(vm_map_inherit(map,
 			      trunc_page(start),
 			      round_page(start+size),
@@ -166,11 +161,6 @@ kern_return_t vm_protect(
 {
 	if ((map == VM_MAP_NULL) ||
 		(new_protection & ~(VM_PROT_ALL|VM_PROT_NOTIFY)))
-		return(KERN_INVALID_ARGUMENT);
-
-	/*Check if range includes projected buffer;
-	  user is not allowed direct manipulation in that case*/
-	if (projected_buffer_in_range(map, start, start+size))
 		return(KERN_INVALID_ARGUMENT);
 
 	return(vm_map_protect(map,
@@ -233,11 +223,6 @@ kern_return_t vm_machine_attribute(
 	vm_machine_attribute_val_t* value)		/* IN/OUT */
 {
 	if (map == VM_MAP_NULL)
-		return(KERN_INVALID_ARGUMENT);
-
-	/*Check if range includes projected buffer;
-	  user is not allowed direct manipulation in that case*/
-	if (projected_buffer_in_range(map, address, address+size))
 		return(KERN_INVALID_ARGUMENT);
 
 	return vm_map_machine_attribute(map, address, size, attribute, value);
@@ -470,11 +455,6 @@ kern_return_t vm_wire(const ipc_port_t port,
 	if (access & ~VM_PROT_ALL)
 		return KERN_INVALID_ARGUMENT;
 
-	/*Check if range includes projected buffer;
-	  user is not allowed direct manipulation in that case*/
-	if (projected_buffer_in_range(map, start, start+size))
-		return(KERN_INVALID_ARGUMENT);
-
 	/* TODO: make it tunable */
 	if (!priv && access != VM_PROT_NONE && map->size_wired + size > (8<<20))
 		return KERN_NO_ACCESS;
@@ -503,12 +483,6 @@ kern_return_t vm_wire_all(const ipc_port_t port, vm_map_t map, vm_wire_t flags)
 	}
 
 	if (flags & ~VM_WIRE_ALL) {
-		return KERN_INVALID_ARGUMENT;
-	}
-
-	/*Check if range includes projected buffer;
-	  user is not allowed direct manipulation in that case*/
-	if (projected_buffer_in_range(map, map->min_offset, map->max_offset)) {
 		return KERN_INVALID_ARGUMENT;
 	}
 
