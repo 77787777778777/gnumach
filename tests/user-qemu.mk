@@ -286,6 +286,7 @@ USER_TESTS := \
 	tests/test-mach_port \
 	tests/test-vm \
 	tests/test-vm-pager-create \
+	tests/test-vm-page-list \
 	tests/test-vm-pager-error-lock \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-object-lookup \
@@ -407,6 +408,9 @@ tests/test-vm-copy-shadow: QEMU_SMP = 4
 tests/test-vm-copy-shadow.iso: GNUMACH_ARGS += default_pset_cpus=4
 # In this one, two threads touch the same page at a time.
 tests/test-vm-fault-wakeup.iso: GNUMACH_ARGS += default_pset_cpus=2
+# This one uses up the memory too, and two of its threads share objects.
+tests/test-vm-page-list: QEMU_OPTS += -m 256
+tests/test-vm-page-list.iso: GNUMACH_ARGS += default_pset_cpus=100
 # The end of a task is seen on another processor.
 tests/test-task-end-memory.iso: GNUMACH_ARGS += default_pset_cpus=2
 # These use up the memory.
