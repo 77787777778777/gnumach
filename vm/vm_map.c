@@ -4130,7 +4130,8 @@ static kern_return_t	vm_map_copyin_page_list_cont(
  *	This is a variant of vm_map_copyin that copies in a list of pages.
  *	If steal_pages is TRUE, the pages are only in the returned list.
  *	If steal_pages is FALSE, the pages are busy and still in their
- *	objects.  A continuation may be returned if not all the pages fit:
+ *	objects, or all of them are copies when one had to be brought in.
+ *	A continuation may be returned if not all the pages fit:
  *	the recipient of this copy_result must be prepared to deal with it.
  */
 
@@ -4154,18 +4155,13 @@ kern_return_t vm_map_copyin_page_list(
 	vm_map_copy_t	copy;		/* Resulting copy */
 	kern_return_t	result = KERN_SUCCESS;
 	boolean_t	need_map_lookup;
+	boolean_t	copied = FALSE;
         vm_map_copyin_args_t	cont_args;
 
 	/*
 	 * 	If steal_pages is FALSE, this leaves busy pages in
 	 *	the object.  A continuation must be used if src_destroy
 	 *	is true in this case (!steal_pages && src_destroy).
-	 *
-	 * XXX	Still have a more general problem of what happens
-	 * XXX	if the same page occurs twice in a list.  Deadlock
-	 * XXX	can happen if vm_fault_page was called.  A
-	 * XXX	possible solution is to use a continuation if vm_fault_page
-	 * XXX	is called and we cross a map entry boundary.
 	 */
 
 	/*
@@ -4374,9 +4370,20 @@ make_continuation:
 				 *	the map is unlocked, anything
 				 *	can happen, we must lookup the
 				 *	map entry before continuing.
+				 *
+				 *	Hold no page meanwhile: replace those
+				 *	in the list by copies.  Whoever has
+				 *	the map locked then can be waiting for
+				 *	one of them, and the page which is
+				 *	missing here can be one of them, if it
+				 *	is in the region twice.
 				 */
+				vm_object_unlock(src_object);
 				vm_map_unlock(src_map);
 				need_map_lookup = TRUE;
+				vm_map_copy_steal_pages(copy);
+				copied = TRUE;
+				vm_object_lock(src_object);
 retry:
 				result_prot = VM_PROT_READ;
 
@@ -4468,6 +4475,13 @@ retry:
 			 */
 			copy->cpy_page_list[copy->cpy_npages++] = m;
 			vm_object_unlock(m->object);
+
+			/*
+			 *	Do not hold this page either when the map
+			 *	is locked again.
+			 */
+			if (need_map_lookup)
+				vm_map_copy_steal_pages(copy);
 		}
 
 		/*
@@ -4507,7 +4521,8 @@ retry:
 	 *	object, but we may have to copy them.
 	 *
 	 *	At this point every page in the list is busy
-	 *	and holds a paging reference to its object.
+	 *	and holds a paging reference to its object, or
+	 *	is a copy already.
 	 *	When we're done stealing, every page is busy,
 	 *	and in no object (m->tabled == FALSE).
 	 */
@@ -4555,6 +4570,8 @@ retry:
 			 *	the pmap module.  Maybe later.
  			 */
 			m = copy->cpy_page_list[i];
+			if (!m->tabled)
+				continue;
 			src_object = m->object;
 			vm_object_lock(src_object);
 
@@ -4679,6 +4696,13 @@ retry:
 	}
 
 	vm_map_unlock(src_map);
+
+	/*
+	 *	Either all of the pages in a list are in objects or none
+	 *	of them is.
+	 */
+	if (copied && !steal_pages)
+		vm_map_copy_steal_pages(copy);
 
 	*copy_result = copy;
 	return(result);
