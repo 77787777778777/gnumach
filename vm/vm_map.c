@@ -1615,6 +1615,68 @@ static boolean_t vm_map_entry_sole_user(
 }
 
 /*
+ *	Tell whether nobody else sees the pages of a copy-on-write entry any
+ *	more, because the copy which was made of it is gone.
+ *
+ *	The map must be locked for writing.
+ */
+static boolean_t vm_map_entry_copy_is_gone(
+	vm_map_t	map,
+	vm_map_entry_t	entry)
+{
+	vm_object_t	object = entry->object.vm_object;
+	vm_object_t	shadow;
+	boolean_t	gone;
+
+	vm_object_lock(object);
+	gone = object->internal &&
+	       !object->use_shared_copy &&
+	       object->copy == VM_OBJECT_NULL;
+
+	/*
+	 *	As long as a copy object has no pages, it can be used for
+	 *	another copy at any time (see vm_object_copy_delayed), so
+	 *	nobody may write to it.
+	 */
+	shadow = object->shadow;
+	if (gone && shadow != VM_OBJECT_NULL) {
+		vm_object_lock(shadow);
+		gone = shadow->copy != object;
+		vm_object_unlock(shadow);
+	}
+
+	if (gone && !object->mapped_once) {
+		gone = vm_map_entry_sole_user(map, entry, object,
+				entry->offset,
+				entry->vme_end - entry->vme_start);
+		object->mapped_once = gone;
+	}
+	vm_object_unlock(object);
+
+	return gone;
+}
+
+/*
+ *	Make a copy-on-write entry ready to be written.  It gets a new object
+ *	in front of the old one, for the pages which are written from now on.
+ *	If nobody else sees the old pages any more, it keeps them instead.
+ *
+ *	The map must be locked for writing.
+ */
+static void vm_map_entry_shadow(
+	vm_map_t	map,
+	vm_map_entry_t	entry)
+{
+	if (!vm_map_entry_copy_is_gone(map, entry))
+		vm_object_shadow(&entry->object.vm_object,
+				 &entry->offset,
+				 (vm_size_t)(entry->vme_end
+					     - entry->vme_start));
+
+	entry->needs_copy = FALSE;
+}
+
+/*
  *	vm_map_pageable_scan: scan entries and update wiring as appropriate
  *
  *	This function is used by the VM system after either the wiring
@@ -1727,13 +1789,8 @@ static kern_return_t vm_map_pageable_scan(
 			 *	object for a zero-fill region.
 			 */
 			if (entry->needs_copy &&
-			    ((entry->protection & VM_PROT_WRITE) != 0)) {
-				vm_object_shadow(&entry->object.vm_object,
-						 &entry->offset,
-						 (vm_size_t)(entry->vme_end
-							     - entry->vme_start));
-				entry->needs_copy = FALSE;
-			}
+			    ((entry->protection & VM_PROT_WRITE) != 0))
+				vm_map_entry_shadow(map, entry);
 
 			if (entry->object.vm_object == VM_OBJECT_NULL) {
 				entry->object.vm_object =
@@ -5254,7 +5311,8 @@ kern_return_t vm_map_lookup(
 			 *	Make a new object, and place it in the
 			 *	object chain.  Note that no new references
 			 *	have appeared -- one just moved from the
-			 *	map to the new object.
+			 *	map to the new object.  If the copy is gone
+			 *	meanwhile, the object can stay.
 			 */
 
 			if (vm_map_lock_read_to_write(map)) {
@@ -5262,12 +5320,7 @@ kern_return_t vm_map_lookup(
 			}
 			atomic_fetch_add(&map->timestamp, 1);
 
-			vm_object_shadow(
-			    &entry->object.vm_object,
-			    &entry->offset,
-			    (vm_size_t) (entry->vme_end - entry->vme_start));
-
-			entry->needs_copy = FALSE;
+			vm_map_entry_shadow(map, entry);
 
 			vm_map_lock_write_to_read(map);
 		}
