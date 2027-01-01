@@ -4626,11 +4626,18 @@ retry:
 					 *	In the continuation case, the
 					 *	next continuation call will
 					 *	get this error if it persists.
+					 *	The entry can have changed, so
+					 *	look it up again.
 					 */
 					vm_map_lock(src_map);
 					if (is_cont &&
-					    copy->cpy_npages != 0)
+					    copy->cpy_npages != 0 &&
+					    vm_map_lookup_entry(src_map,
+								src_start,
+								&src_entry)) {
+						need_map_lookup = FALSE;
 						goto make_continuation;
+					}
 
 					result = KERN_MEMORY_ERROR;
 					goto error;
