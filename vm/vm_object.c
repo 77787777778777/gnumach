@@ -2264,9 +2264,6 @@ restart:
 			object->internal = TRUE;
 			assert(object->temporary);
 
-			/* default-pager objects are ready immediately */
-			object->pager_ready = TRUE;
-
 			/* consumes the naked send right for DMM */
 			(void) memory_object_create(DMM,
 				pager,
@@ -2298,13 +2295,16 @@ restart:
 		vm_object_wakeup(object, VM_OBJECT_EVENT_INITIALIZED);
 
 		/*
-		 *	An object of the default pager became ready
-		 *	above, without waiting for the pager to say so.
-		 *	Wake whoever came before that.
+		 *	The default memory manager has the receive right
+		 *	of the pager port now: memory_object_create above
+		 *	gave it to the manager.  Only now is the object
+		 *	ready for requests.
 		 */
-		if (internal)
+		if (internal) {
+			object->pager_ready = TRUE;
 			vm_object_wakeup(object,
 					 VM_OBJECT_EVENT_PAGER_READY);
+		}
 	} else {
 		vm_object_lock(object);
 	}
