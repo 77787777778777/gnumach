@@ -407,13 +407,6 @@ kern_return_t task_terminate(
 		 */
 		if (wakeup)
 			thread_wakeup(TH_EV_WAKE_ACTIVE(cur_thread));
-
-		/*
-		 *	Shut down this thread's ipc now because it must
-		 *	be left alone to terminate the task.
-		 */
-		ipc_thread_disable(cur_thread);
-		ipc_thread_terminate(cur_thread);
 	}
 	else {
 		/*
@@ -467,6 +460,17 @@ kern_return_t task_terminate(
 	 *	be left running.
 	 */
 	(void) task_dowait(task,TRUE);			/* may block */
+
+	/*
+	 *	Shut down this thread's ipc, because it must be left alone
+	 *	to terminate the task.  This comes after the wait: another
+	 *	thread of the task which still runs on another processor
+	 *	would find this one dead.
+	 */
+	if (task == cur_task) {
+		ipc_thread_disable(cur_thread);
+		ipc_thread_terminate(cur_thread);
+	}
 	ipc_task_disable(task);
 
 	/*
@@ -594,6 +598,37 @@ kern_return_t task_hold(
 
 	task_unlock(task);
 	return KERN_SUCCESS;
+}
+
+/*
+ *	task_call_failed:
+ *
+ *	The current thread returns to user mode with an error.  If its task is
+ *	being terminated, that can be the reason.  Then the thread is held, but
+ *	it would run until somebody makes it stop, and could complain.  Have it
+ *	stop on its way out.
+ *
+ *	CONDITIONS: nothing is locked.
+ */
+void task_call_failed(void)
+{
+	task_t		task = current_task();
+	boolean_t	active;
+	spl_t		s;
+
+	/*
+	 *	Whoever terminates the task holds its threads before he
+	 *	unlocks it.
+	 */
+	task_lock(task);
+	active = task->active;
+	task_unlock(task);
+	if (active)
+		return;
+
+	s = splsched();
+	ast_on(cpu_number(), AST_BLOCK);
+	(void) splx(s);
 }
 
 /*

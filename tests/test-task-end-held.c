@@ -25,6 +25,9 @@
  *
  * As that thread does not stop, it can wait for a processor when its processor
  * set is destroyed.  It must find one of the default set then.
+ *
+ * The other threads of the task must not find out while they still run: no call
+ * that they make may fail because the task ends.
  */
 
 #include <syscalls.h>
@@ -54,6 +57,13 @@ static const char *const names[VARIANTS] = {
 /* Set by the parent before the child is created, which gets a copy.  */
 static int variant, delay;
 
+/* A page which a child shares with us.  */
+static volatile struct {
+	int ready;		/* its terminating thread runs */
+	int end;		/* and may begin */
+	int failed;		/* calls which said that the task ends */
+} *shared;
+
 /* Used by the two threads of the child.  */
 static volatile thread_t victim;
 static volatile int holding;
@@ -73,27 +83,34 @@ static void terminator(void *arg)
 
 static void holder(void *arg)
 {
+	int err = KERN_SUCCESS;
+
 	while (!victim)
 		msleep(1);
 	holding = 1;
-	for (;;) {
+	while (err == KERN_SUCCESS) {
 		struct i386_thread_state state;
 		mach_msg_type_number_t count = i386_THREAD_STATE_COUNT;
 
 		switch (variant) {
 		case SUSPEND:
-			thread_suspend(victim);
-			thread_resume(victim);
+			err = thread_suspend(victim);
+			if (err == KERN_SUCCESS)
+				err = thread_resume(victim);
 			break;
 		case ABORT:
-			thread_abort(victim);
+			err = thread_abort(victim);
 			break;
 		case GET_STATE:
-			thread_get_state(victim, i386_REGS_SEGS_STATE,
-					 (thread_state_t) &state, &count);
+			err = thread_get_state(victim, i386_REGS_SEGS_STATE,
+					       (thread_state_t) &state,
+					       &count);
 			break;
 		}
 	}
+	shared->failed++;
+	for (;;)
+		msleep(1000);
 }
 
 static unsigned int seconds(void)
@@ -149,13 +166,18 @@ static void one_round(mach_port_t notify, int round, int holder_first)
 	}
 }
 
-/* The first part.  The terminating thread has to wait for another thread of its
-   task, which wires a page and cannot be interrupted until its pager has
-   answered.  Meanwhile the only processor of the terminating thread's
-   processor set gets something better to do.  So the thread waits in the run
+/* The first two parts.  The terminating thread has to wait for another thread
+   of its task, which wires a page and cannot be interrupted until its pager has
+   answered.
+
+   Until then the port of the terminating thread has to stay.
+
+   In the second part the only processor of the terminating thread's processor
+   set gets something better to do meanwhile.  So the thread waits in the run
    queue of the set when the set loses its processor and is destroyed.  */
 
 #define SET_ROUNDS		20
+#define PAGES			(SET_ROUNDS + 1)
 #define WORSE_PRIORITY		60
 
 #define OBJECT_INIT		2200
@@ -164,13 +186,8 @@ static void one_round(mach_port_t notify, int round, int holder_first)
 static mach_port_t object;
 static volatile mach_port_t object_control;
 static volatile int asked;	/* the page the pager was asked for, from 1 */
-static vm_address_t region;	/* one page of the object for each round */
-
-/* A page which a child shares with us.  */
-static volatile struct {
-	int ready;		/* its terminating thread runs */
-	int end;		/* and may begin */
-} *shared;
+static vm_address_t region;	/* one page of the object for each round,
+				   and one for the first part */
 
 static volatile int spin;	/* the spinner's orders */
 static volatile int spins;	/* what it does */
@@ -238,6 +255,90 @@ static void wirer(void *arg)
 		;
 }
 
+/* Wait until CHILD is being terminated.  */
+static void wait_for_end(task_t child)
+{
+	thread_array_t threads;
+	mach_msg_type_number_t n;
+	int err, i, k;
+
+	for (i = 0; ; i++) {
+		err = task_threads(child, &threads, &n);
+		if (err == KERN_FAILURE)
+			break;
+		ASSERT_RET(err, "task_threads");
+		for (k = 0; k < n; k++)
+			mach_port_deallocate(mach_task_self(), threads[k]);
+		vm_deallocate(mach_task_self(), (vm_address_t) threads,
+			      n * sizeof *threads);
+		ASSERT(i < 1000, "task_terminate does not begin");
+		msleep(10);
+	}
+	/* It waits for its other thread by now.  */
+	msleep(20);
+}
+
+/* A child which can use the host's privileged port.  NOTIFY hears of its
+   end.  */
+static task_t new_child(mach_port_t notify)
+{
+	mach_port_t previous;
+	task_t child;
+	int err;
+
+	err = task_create(mach_task_self(), TRUE, &child);
+	ASSERT_RET(err, "task_create");
+	err = mach_port_insert_right(child, host_priv(), host_priv(),
+				     MACH_MSG_TYPE_COPY_SEND);
+	ASSERT_RET(err, "mach_port_insert_right");
+	err = mach_port_request_notification(mach_task_self(), child,
+					     MACH_NOTIFY_DEAD_NAME, 1, notify,
+					     MACH_MSG_TYPE_MAKE_SEND_ONCE,
+					     &previous);
+	ASSERT_RET(err, "mach_port_request_notification");
+	return child;
+}
+
+static void test_others_stop_first(mach_port_t notify)
+{
+	mach_dead_name_notification_t msg;
+	mach_port_type_t type;
+	thread_t threads[2];
+	task_t child;
+	int err, i;
+
+	shared->ready = shared->end = 0;
+	asked = 0;
+	child = new_child(notify);
+	threads[0] = test_thread_start(child, set_terminator, 0);
+	while (!shared->ready)
+		msleep(1);
+	threads[1] = test_thread_start(child, wirer, (void *) SET_ROUNDS);
+	while (asked != SET_ROUNDS + 1)
+		msleep(1);
+	msleep(20);
+
+	shared->end = 1;
+	wait_for_end(child);
+	err = mach_port_type(mach_task_self(), threads[0], &type);
+	ASSERT_RET(err, "mach_port_type");
+	err = memory_object_data_unavailable(object_control,
+					     SET_ROUNDS * vm_page_size,
+					     vm_page_size);
+	ASSERT_RET(err, "memory_object_data_unavailable");
+	err = mach_msg(&msg.not_header, MACH_RCV_MSG | MACH_RCV_TIMEOUT,
+		       0, sizeof msg, notify, END_TIMEOUT, MACH_PORT_NULL);
+	ASSERT_RET(err, "the task did not end");
+	ASSERT(!(type & MACH_PORT_TYPE_DEAD_NAME),
+	       "the terminating thread was dead while another one had not stopped");
+
+	err = mach_port_destroy(mach_task_self(), child);
+	ASSERT_RET(err, "mach_port_destroy");
+	for (i = 0; i < 2; i++)
+		mach_port_deallocate(mach_task_self(), threads[i]);
+	printf("the other thread stopped first\n");
+}
+
 /* A thread of ours in the processor set of the terminating thread.  */
 static void spinner(void *arg)
 {
@@ -255,8 +356,6 @@ static void set_round(mach_port_t notify, int round, processor_t processor,
 		      processor_set_t other)
 {
 	mach_dead_name_notification_t msg;
-	mach_port_t previous;
-	mach_port_type_t type;
 	processor_set_t set;
 	processor_set_name_t name;
 	thread_t threads[3];
@@ -271,17 +370,7 @@ static void set_round(mach_port_t notify, int round, processor_t processor,
 	err = processor_assign(processor, set, TRUE);
 	ASSERT_RET(err, "processor_assign");
 
-	err = task_create(mach_task_self(), TRUE, &child);
-	ASSERT_RET(err, "task_create");
-	err = mach_port_insert_right(child, host_priv(), host_priv(),
-				     MACH_MSG_TYPE_COPY_SEND);
-	ASSERT_RET(err, "mach_port_insert_right");
-	err = mach_port_request_notification(mach_task_self(), child,
-					     MACH_NOTIFY_DEAD_NAME, 1, notify,
-					     MACH_MSG_TYPE_MAKE_SEND_ONCE,
-					     &previous);
-	ASSERT_RET(err, "mach_port_request_notification");
-
+	child = new_child(notify);
 	threads[0] = test_thread_start(mach_task_self(), spinner, 0);
 	err = thread_assign(threads[0], set);
 	ASSERT_RET(err, "thread_assign");
@@ -298,17 +387,8 @@ static void set_round(mach_port_t notify, int round, processor_t processor,
 		msleep(1);
 	msleep(20);
 
-	/* Its port goes away before it waits for the other thread.  */
 	shared->end = 1;
-	for (i = 0; ; i++) {
-		err = mach_port_type(mach_task_self(), threads[1], &type);
-		ASSERT_RET(err, "mach_port_type");
-		if (type & MACH_PORT_TYPE_DEAD_NAME)
-			break;
-		ASSERT(i < 1000, "task_terminate does not begin");
-		msleep(10);
-	}
-	msleep(20);
+	wait_for_end(child);
 
 	spin = 1;
 	while (!spins)
@@ -341,21 +421,11 @@ static void set_round(mach_port_t notify, int round, processor_t processor,
 		mach_port_deallocate(mach_task_self(), threads[i]);
 }
 
-static void test_set_goes_away(mach_port_t notify)
+/* What the first two parts need.  */
+static void prepare(void)
 {
-	processor_array_t processors;
-	processor_set_t other;
-	processor_set_name_t name;
-	mach_msg_type_number_t n = 0;
 	vm_address_t page = 0;
-	int err, round;
-
-	err = host_processors(host_priv(), &processors, &n);
-	ASSERT_RET(err, "host_processors");
-	if (n < 2) {
-		printf("one processor: no processor set can go away\n");
-		return;
-	}
+	int err;
 
 	err = vm_allocate(mach_task_self(), &page, vm_page_size, TRUE);
 	ASSERT_RET(err, "vm_allocate");
@@ -371,10 +441,26 @@ static void test_set_goes_away(mach_port_t notify)
 				     MACH_MSG_TYPE_MAKE_SEND);
 	ASSERT_RET(err, "mach_port_insert_right");
 	test_thread_start(mach_task_self(), pager, 0);
-	err = vm_map(mach_task_self(), &region, SET_ROUNDS * vm_page_size, 0,
+	err = vm_map(mach_task_self(), &region, PAGES * vm_page_size, 0,
 		     TRUE, object, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE,
 		     VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_SHARE);
 	ASSERT_RET(err, "vm_map");
+}
+
+static void test_set_goes_away(mach_port_t notify)
+{
+	processor_array_t processors;
+	processor_set_t other;
+	processor_set_name_t name;
+	mach_msg_type_number_t n = 0;
+	int err, round;
+
+	err = host_processors(host_priv(), &processors, &n);
+	ASSERT_RET(err, "host_processors");
+	if (n < 2) {
+		printf("one processor: no processor set can go away\n");
+		return;
+	}
 
 	err = processor_set_create(host_priv(), &other, &name);
 	ASSERT_RET(err, "processor_set_create");
@@ -394,6 +480,8 @@ int main(int argc, char *argv[], int envc, char *envp[])
 				 &notify);
 	ASSERT_RET(err, "mach_port_allocate");
 
+	prepare();
+	test_others_stop_first(notify);
 	test_set_goes_away(notify);
 	for (variant = 0; variant < VARIANTS; variant++) {
 		unsigned int start = seconds();
@@ -407,6 +495,10 @@ int main(int argc, char *argv[], int envc, char *envp[])
 		}
 		printf("%s: %d tasks ended\n", names[variant], round);
 		ASSERT(round > 0, "no round was run");
+		if (shared->failed) {
+			printf("in %d of them a call failed\n", shared->failed);
+			FAILURE("a thread found out that its task ends");
+		}
 	}
 	return 0;
 }
