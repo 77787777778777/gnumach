@@ -73,6 +73,7 @@ $(eval $(call generate_mig_client,mach_debug,mach_debug))
 $(eval $(call generate_mig_server,mach,exc))
 # experimental.defs?
 $(eval $(call generate_mig_client,mach,gnumach))
+$(eval $(call generate_mig_client,mach,hurdkit))
 $(eval $(call generate_mig_client,mach,mach4))
 $(eval $(call generate_mig_client,mach,mach))
 $(eval $(call generate_mig_client,mach,mach_host))
@@ -95,6 +96,7 @@ MIG_GEN_CC = \
 	$(MIG_OUTDIR)/mach_debug.user.c \
 	$(MIG_OUTDIR)/exc.server.c \
 	$(MIG_OUTDIR)/gnumach.user.c \
+	$(MIG_OUTDIR)/hurdkit.user.c \
 	$(MIG_OUTDIR)/mach4.user.c \
 	$(MIG_OUTDIR)/mach.user.c \
 	$(MIG_OUTDIR)/mach_host.user.c \
@@ -196,18 +198,13 @@ QEMU_OPTS += -cpu core2duo-v1
 endif
 endif
 
+# A reply can wake another processor.
+tests/test-reply-handoff.iso: GNUMACH_ARGS += default_pset_cpus=100
+
 if enable_smp
 QEMU_SMP = 2
 QEMU_OPTS += -smp $(QEMU_SMP)
 endif
-
-# This uses up all memory, which takes long where the processor is emulated.
-tests/test-vm-pager-dead: QEMU_OPTS += -m 512
-
-# With much more memory an i686 kernel has another segment, and the pageout
-# daemon can rest as soon as it has moved pages from there.
-tests/test-vm-page-flags: QEMU_OPTS += -m 512
-tests/test-vm-page-flags.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 if PLATFORM_xen
 tests/test-%.iso: tests/module-% $(GNUMACH) $(srcdir)/tests/grub.cfg.xen.template
@@ -246,12 +243,6 @@ TEST_TIME_LIMIT = 120
 # Many rounds on every processor take long without KVM, longer on a busy host.
 tests/test-pte-dirty: TEST_TIME_LIMIT = 400
 
-# In this one, a copy is released while another thread reads it.
-tests/test-vm-copy-release.iso: GNUMACH_ARGS += default_pset_cpus=2
-
-# In this one, tasks end while another thread lists them.
-tests/test-task-list-race.iso: GNUMACH_ARGS += default_pset_cpus=2
-
 tests/test-%: tests/test-%.iso $(srcdir)/tests/run-qemu.sh.template
 	< $(srcdir)/tests/run-qemu.sh.template			\
 		sed -e "s|TESTNAME|$(subst tests/test-,,$@)|g"	\
@@ -274,52 +265,80 @@ clean-test-%:
 USER_TESTS := \
 	tests/test-wakeup-processor \
 	tests/test-hello \
+	tests/test-hurdkit-calls \
 	tests/test-mach_host \
-	tests/test-self-port \
-	tests/test-self-port-thread \
 	tests/test-gsync \
-	tests/test-gsync-race \
-	tests/test-gsync-requeue \
+	tests/test-reference-interrupts \
+	tests/test-gsync-contention \
 	tests/test-gsync-timeout \
 	tests/test-timeout-long \
-	tests/test-gsync-contention \
+	tests/test-gsync-fault \
 	tests/test-mach_port \
+	tests/test-vm-map-race \
+	tests/test-urefs \
 	tests/test-vm \
+	tests/test-map-beside-compute \
+	tests/test-map-beside-idle \
+	tests/test-vm-fault-wakeup \
 	tests/test-vm-pager-create \
-	tests/test-vm-pager-error-lock \
+	tests/test-vm-page-list \
+	tests/test-vm-contiguous \
+	tests/test-vm-pager-dead \
+	tests/test-vm-page-flags \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-object-lookup \
 	tests/test-vm-pager-port-dies \
 	tests/test-vm-pager-unreachable \
-	tests/test-vm-pager-dead \
+	tests/test-vm-no-room \
+	tests/test-vm-copy-no-room \
+	tests/test-vm-out-of-memory \
+	tests/test-vm-pager-keeps \
 	tests/test-vm-fault-suspend \
-	tests/test-vm-fault-wakeup \
+	tests/test-vm-pager-error-lock \
 	tests/test-vm-proxy-dead \
-	tests/test-syscalls \
 	tests/test-write-protect \
+	tests/test-vm-partial-free \
+	tests/test-vm-copy-in-place \
+	tests/test-vm-fault-unmap-race \
+	tests/test-vm-copy-release \
+	tests/test-syscalls \
 	tests/test-wire-future \
+	tests/test-vm-copy-write \
 	tests/test-vm-copy-reuse \
 	tests/test-task-end-memory \
 	tests/test-vm-copy-zero \
-	tests/test-vm-copy-shadow \
 	tests/test-vm-copy-unavailable \
-	tests/test-vm-copy-overwrite \
+	tests/test-vm-segment-full \
 	tests/test-machmsg \
+	tests/test-gsync-race \
+	tests/test-gsync-requeue \
+	tests/test-receive-race \
 	tests/test-terminate-copyin \
 	tests/test-vm-proxy \
+	tests/test-vm-free-balance \
+	tests/test-vm-double-paging \
+	tests/test-vm-evict-collapse \
+	tests/test-vm-pager-memory \
+	tests/test-vm-cached-objects \
+	tests/test-vm-copy-shared \
+	tests/test-vm-copy-stop \
 	tests/test-msg-rcv-buffer \
-	tests/test-vm-copy-release \
+	tests/test-reply-handoff \
 	tests/test-quantum-rotation \
-	tests/test-suspend-scan \
+	tests/test-thread-run-time \
 	tests/test-oolports \
 	tests/test-msg-dead-right \
+	tests/test-vm-proxy-nested \
 	tests/test-msg-same-queue \
-	tests/test-receive-race \
 	tests/test-task \
+	tests/test-vm-copy-overwrite \
 	tests/test-task-list-race \
 	tests/test-threads \
+	tests/test-suspend-twice \
 	tests/test-clock-processors \
 	tests/test-thread-times \
+	tests/test-two-cpus \
+	tests/test-com-output \
 	tests/test-idle-wakeup \
 	tests/test-low-memory \
 	tests/test-intr-port-refs \
@@ -327,30 +346,36 @@ USER_TESTS := \
 	tests/test-vm-fork-wired \
 	tests/test-vm-wire-fails \
 	tests/test-vm-wired-writeback \
+	tests/test-vm-wiring-moves \
 	tests/test-clock-rate \
-	tests/test-intr-orphan \
+	tests/test-thread-switch \
 	tests/test-thread-state \
 	tests/test-thread-state-fp \
-	tests/test-thread-switch \
 	tests/test-exception-reply-port \
-	tests/test-com-output \
 	tests/test-pte-dirty \
-	tests/test-vm-page-flags \
+	tests/test-vm-copy-shadow \
 	tests/test-thread-self-state-fp \
 	tests/test-thread-wait-race \
 	tests/test-uninterruptible-aging \
 	tests/test-thread-abort-race \
+	tests/test-suspend-scan \
+	tests/test-timeout-processors \
+	tests/test-task-end-held \
 	tests/test-processor-sets \
+	tests/test-ageing \
 	tests/test-default-pset-cpus \
-	tests/test-vm-cached-objects \
 	tests/test-default-pset-cpus-all \
-	tests/test-reference-interrupts \
+	tests/test-self-port \
+	tests/test-self-port-thread \
 	tests/test-clock-jump \
 	tests/test-vm-fault-map-lock \
-	tests/test-clock-order
-
-# One network card, whose interrupt line the test raises itself.
-tests/test-intr-orphan: QEMU_OPTS += -nic none -device e1000e
+	tests/test-clock-order \
+	tests/test-timeout \
+	tests/test-timeout-fine \
+	tests/test-timeout-race \
+	tests/test-intr-orphan \
+	tests/test-intr-share \
+	tests/test-timeout-thread-end
 
 # The keyboard and display driver.
 if !PLATFORM_xen
@@ -367,6 +392,11 @@ DEBUGGER_TESTS := \
 	tests/test-late-timeout
 
 DEBUGGER_TESTS_CLEAN = $(subst tests/,clean-,$(DEBUGGER_TESTS))
+# Two processors change mappings, the others go in and out of the idle loop.
+tests/test-map-beside-idle: QEMU_SMP = 4
+# In this one, copies are made while other threads read the previous ones.
+tests/test-vm-copy-shadow: QEMU_SMP = 4
+tests/test-vm-copy-shadow.iso: GNUMACH_ARGS += default_pset_cpus=4
 
 # The same checks with two of four processors in the default set, and with
 # more processors asked for than there are.
@@ -375,21 +405,20 @@ tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 # Here one thread writes to a page while another one asks for it.
 tests/test-vm-wired-writeback.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
-# Threads on two processors use the same bucket of gsync.
-tests/test-gsync-contention.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 
-# Here one thread copies while another changes the map.
-tests/test-vm-copy-overwrite.iso: GNUMACH_ARGS += default_pset_cpus=2
-
+# Threads on two processors use the same bucket of gsync.
+tests/test-gsync-contention.iso: GNUMACH_ARGS += default_pset_cpus=2
+# A thread writes while another one makes a copy.
+tests/test-vm-copy-write.iso: GNUMACH_ARGS += default_pset_cpus=2
 # How soon the kernel uses which memory depends on how much there is.
 tests/test-low-memory: QEMU_OPTS += -m 256
 
-# A second serial port to write to.
-tests/test-com-output: QEMU_OPTS += -serial null
-
 # A device that interrupts when it is told to.
 tests/test-device-intr: QEMU_OPTS += -device edu
+
+# In this one, a thread writes to memory while another one makes copies of it.
+tests/test-vm-copy-in-place.iso: GNUMACH_ARGS += default_pset_cpus=2
 
 # This one wires a region again and again for two seconds while two threads
 # read it, and the emulated machine is slow.
@@ -397,27 +426,80 @@ tests/test-vm-wire-fails: QEMU_OPTS += -m 512
 tests/test-vm-wire-fails: TEST_TIME_LIMIT = 300
 tests/test-vm-wire-fails.iso: GNUMACH_ARGS += default_pset_cpus=100
 
-# In these, two threads use the same port at a time.
-tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
-tests/test-vm-object-lookup.iso: GNUMACH_ARGS += default_pset_cpus=2
-tests/test-vm-pager-port-dies.iso: GNUMACH_ARGS += default_pset_cpus=2
-tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
-# In this one, copies are made while other threads read the previous ones.
-tests/test-vm-copy-shadow: QEMU_SMP = 4
-tests/test-vm-copy-shadow.iso: GNUMACH_ARGS += default_pset_cpus=4
-# In this one, two threads touch the same page at a time.
-tests/test-vm-fault-wakeup.iso: GNUMACH_ARGS += default_pset_cpus=2
+# This one uses up the memory too, and two of its threads share objects.
+tests/test-vm-page-list: QEMU_OPTS += -m 256
+tests/test-vm-page-list.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# One thread writes the pages while another one has them wired.
+tests/test-vm-wiring-moves.iso: GNUMACH_ARGS += default_pset_cpus=2
+
 # The end of a task is seen on another processor.
 tests/test-task-end-memory.iso: GNUMACH_ARGS += default_pset_cpus=2
 # These use up the memory.
 tests/test-vm-copy-unavailable: QEMU_OPTS += -m 512
 tests/test-vm-copy-zero: QEMU_OPTS += -m 512
+
+# Here a pager and the kernel use the same page on two processors.  Memory has
+# to get short for that, which takes too long with all of it.
+tests/test-vm-double-paging.iso: GNUMACH_ARGS += default_pset_cpus=100
+tests/test-vm-double-paging: QEMU_OPTS += -m 512
+# Here a thread deallocates memory while the kernel looks for pages in it.
+# Memory has to get short for that, which takes too long with all of it.
+tests/test-vm-evict-collapse.iso: GNUMACH_ARGS += default_pset_cpus=100
+tests/test-vm-evict-collapse: QEMU_OPTS += -m 512
+# In these, a task uses all memory while another one watches it.
+tests/test-vm-no-room.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-out-of-memory.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-pager-keeps.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# These use up all memory, which takes long where the processor is emulated.
+tests/test-vm-no-room: QEMU_OPTS += -m 512
+tests/test-vm-copy-no-room: QEMU_OPTS += -m 512
+tests/test-vm-out-of-memory: QEMU_OPTS += -m 512
+tests/test-vm-pager-keeps: QEMU_OPTS += -m 512
+tests/test-vm-pager-memory: QEMU_OPTS += -m 512
 # Here several threads use an object while the kernel is about to free it.
 # Memory has to get short for that, which takes too long with all of it.
 tests/test-vm-cached-objects.iso: GNUMACH_ARGS += default_pset_cpus=100
 tests/test-vm-cached-objects: QEMU_OPTS += -m 512
+
+tests/test-vm-segment-full: QEMU_OPTS += -m 512
+# The pager of an object is a thread of the same task.
+tests/test-vm-copy-stop: QEMU_OPTS += -m 512
 # Readers of the clocks beside the processor which keeps them.
 tests/test-clock-order.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# With much more memory an i686 kernel has another segment, and the pageout
+# daemon can rest as soon as it has moved pages from there.
+tests/test-vm-page-flags: QEMU_OPTS += -m 512
+
+# In this one, two threads touch the same page at a time.
+tests/test-vm-fault-wakeup.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# In these, two threads use the same port or the same tasks at a time.
+tests/test-vm-pager-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-object-lookup.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-pager-port-dies.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-free-balance.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-intr-port-refs.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-task-list-race.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# One network card, whose interrupt line the test raises itself.
+tests/test-intr-orphan: QEMU_OPTS += -nic none -device e1000e
+tests/test-intr-share: QEMU_OPTS += -nic none -device e1000e
+# Here one thread copies while another changes the map.
+tests/test-vm-copy-overwrite.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-copy-release.iso: GNUMACH_ARGS += default_pset_cpus=2
+tests/test-vm-page-flags.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# A second serial port to write to.
+tests/test-com-output: QEMU_OPTS += -serial null
+
+# Here the two threads of a task have to run at the same time.
+tests/test-task-end-held.iso: GNUMACH_ARGS += default_pset_cpus=100
+
+# This uses up all memory, which takes long where the processor is emulated.
+tests/test-vm-pager-dead: QEMU_OPTS += -m 512
 
 #
 # helpers for interactive test run and debug

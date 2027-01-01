@@ -71,13 +71,21 @@ extern uint64_t		(*hpclock_read_ns)(void);
 
 typedef void timer_func_t(void *);
 
+/* Interrupt the master processor once, in NS nanoseconds, with
+   run_fine_timeouts.  Called on the master processor.  NULL if there is no
+   timer which can do so between two ticks.  */
+extern void		(*fine_timer_arm)(uint64_t ns);
+
 /* Time-out element.  */
 struct timeout {
 	queue_chain_t   chain;          /* chain of timeouts, we do not sort by expiry to save time */
 	timer_func_t	*fcn;		/* function to call */
 	void *		param;		/* with this parameter */
 	unsigned long	t_time;		/* expiration time, in ticks elapsed from boot */
+	uint64_t	t_deadline;	/* nanoseconds since boot before which it
+					   does not expire, 0: at t_time */
 	unsigned char	set;		/* active | pending | allocated from pool */
+	unsigned int	running;	/* callbacks using this private timer */
 };
 
 typedef	struct timeout	timeout_data_t;
@@ -86,6 +94,8 @@ typedef	struct timeout	*timeout_t;
 #define	TIMEOUT_ALLOC	0x1U		/* timeout allocated from pool */
 #define	TIMEOUT_ACTIVE	0x2U		/* timeout active */
 #define	TIMEOUT_PENDING	0x4U		/* timeout waiting for expiry */
+#define	TIMEOUT_FINE	0x8U		/* in the list of fine timeouts and
+					   not in the wheel */
 
 extern void clock_interrupt(
    unsigned int usec,
@@ -100,6 +110,23 @@ extern void set_timeout(
    timeout_t t,
    unsigned int interval);
 extern boolean_t reset_timeout(timeout_t t);
+extern void drain_timeout(timeout_t t);
+
+/* Timeouts which are given in milliseconds, or as the time at which they
+   end: they expire then if there is a fine_timer_arm, otherwise at the
+   first tick at or after it.  */
+extern void set_timeout_msec (timeout_t t, uint32_t msec);
+extern void set_timeout_until (timeout_t t, unsigned int interval,
+			       uint64_t deadline);
+extern uint64_t timeout_deadline (uint32_t msec);
+extern boolean_t timeout_due (uint64_t deadline);
+
+/* The interrupt which fine_timer_arm asks for, and the way to cause it from
+   another processor.  */
+extern void run_fine_timeouts (void);
+#if	NCPUS > 1
+extern void cause_timeout_check (void);
+#endif	/* NCPUS > 1 */
 
 #define	set_timeout_setup(t,fcn,param,interval)		\
 	((t)->fcn = (fcn),				\
@@ -123,6 +150,13 @@ extern void clock_catchup (boolean_t tick_started);
    style interval offset, or -1 when none is visible within the
    horizon.  */
 extern int timeout_next_tick (void);
+
+/* The tick stops; master CPU only.  */
+extern void timeout_tick_stops (void);
+
+/* The ticks since boot, those not yet counted while the tick is
+   stopped included, rounded up: what a deadline is reckoned from.  */
+extern unsigned long timeout_ticks_now (void);
 
 /*
  * Record a timestamp in STAMP.  Records values in the boot-time clock

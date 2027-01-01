@@ -33,6 +33,7 @@
  */
 
 #include <kern/ast.h>
+#include <kern/mach_clock.h>
 #include <kern/processor.h>
 #include <kern/smp.h>
 #include <machine/cpu_number.h>
@@ -56,7 +57,16 @@ void cause_ast_check(const processor_t processor)
         return;
     }
 
-    smp_remote_ast(APIC_LOGICAL_ID(processor->slot_num));
+    smp_remote_ast(processor->slot_num);
+}
+
+/*
+ * Have the master processor look at the fine timeouts.  Called on another
+ * processor, at splsched().
+ */
+void cause_timeout_check(void)
+{
+    smp_timeout_check(master_cpu);
 }
 
 #endif	/* NCPUS > 1 */

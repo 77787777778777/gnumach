@@ -74,7 +74,11 @@
 typedef mach_port_name_t mach_port_gen_t;	/* generation numbers */
 
 
-#define	MACH_PORT_UREFS_MAX	((mach_port_urefs_t) ((1 << 16) - 1))
+/*
+ *	The largest count which mach_port_mod_refs, whose argument is
+ *	signed, can still take away in one call.
+ */
+#define	MACH_PORT_UREFS_MAX	((mach_port_urefs_t) 0x7fffffff)
 
 #define	MACH_PORT_UREFS_OVERFLOW(urefs, delta)				\
 		(((delta) > 0) &&					\
@@ -83,6 +87,18 @@ typedef mach_port_name_t mach_port_gen_t;	/* generation numbers */
 
 #define	MACH_PORT_UREFS_UNDERFLOW(urefs, delta)				\
 		(((delta) < 0) && (-(delta) > (urefs)))
+
+/*
+ *	A count of user references which has reached its top no longer
+ *	says how many there are: copyout stops counting there.  It stays
+ *	there, whatever is released or moved away, until the right is
+ *	removed as a whole; counted down from, it would take the name away
+ *	while references to it are still held.  A send right stops one
+ *	short of MACH_PORT_UREFS_MAX, leaving room for the reference of a
+ *	dead-name notification.
+ */
+#define	MACH_PORT_UREFS_TOPPED(urefs)					\
+		((urefs) >= MACH_PORT_UREFS_MAX - 1)
 
 
 static inline mach_port_t invalid_name_to_port(mach_port_name_t name)

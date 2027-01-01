@@ -41,6 +41,7 @@
 #include <mach/time_value.h>
 #include <mach/vm_param.h>
 #include <mach/vm_prot.h>
+#include <kern/ast.h>
 #include <kern/counters.h>
 #include "cpu_number.h"
 #include <kern/debug.h>
@@ -58,6 +59,7 @@
 #include <vm/vm_kern.h>
 #include <machine/mach_param.h>	/* HZ */
 #include <machine/spl.h>
+#include <machine/smp.h>
 #include <machine/model_dep.h>
 
 #if MACH_PCSAMPLE
@@ -93,6 +95,27 @@ def_simple_lock_irq_data(static,	twheel_lock)	/* lock for accessing timeoutwheel
  * Each element per queue is inserted at the end, so not necessarily sorted by expiry. */
 queue_head_t	timeoutwheel[TIMEOUT_WHEEL_SIZE]; /* timeoutwheel of timeout lists */
 static timeout_t nextsoftcheck;		/* next timeout to be checked */
+
+/* A tick is too coarse for the end of a timeout which has a t_deadline.  Its
+ * last tick or less it spends in FINE_QUEUES queues, one for each place of
+ * its deadline inside a tick (like the wheel's index, only finer), each
+ * sorted by t_deadline, instead of the wheel, and a timer of the master
+ * processor is set to the end of the first one.  fine_busy says which queues
+ * are not empty, fine_first where the earliest deadline is.  Protected by
+ * twheel_lock, too.  */
+#define	FINE_QUEUES	64
+void		(*fine_timer_arm)(uint64_t ns);
+static queue_head_t	fine_queues[FINE_QUEUES];
+static uint64_t	fine_busy;		/* bit q: fine_queues[q] is not empty */
+static unsigned int fine_first;		/* the queue of the earliest deadline */
+static uint64_t	fine_timer_set;		/* the t_deadline which the timer is
+					   set to, 0 if it is not */
+
+/* The timer is not set to less than this: the interrupt itself takes a good
+ * part of it.  */
+#define FINE_TIMER_MIN_NS	50000
+
+static uint64_t	uptime_ns(void);
 
 int		timedelta = 0;
 int		tickdelta = 0;
@@ -153,6 +176,18 @@ MACRO_END
  */
 int		tickless_active = 0;
 static uint64_t	catchup_ns = 0;
+
+#if	MACH_TICKLESS
+/* While the tick is stopped, elapsed_ticks stands still.  It is up to
+   this reading of the high precision clock.  Under twheel_lock.  */
+static uint64_t	ticks_read;
+#if	NCPUS > 1
+/* The tick at which the master processor, asleep with its tick stopped,
+   looks at the wheel again for what it has seen there.  Under
+   twheel_lock.  */
+static unsigned long	idle_wake_tick;
+#endif	/* NCPUS > 1 */
+#endif	/* MACH_TICKLESS */
 
 /*
  *	This update protocol, with a check value, allows
@@ -269,6 +304,7 @@ void clock_interrupt(
 		timer_bump(&thread->system_timer, usec);
 	}
 #endif	/* STAT_TIME */
+	thread_charge(thread);
 
 	/*
 	 *	Increment the CPU time statistics.
@@ -327,7 +363,8 @@ void clock_interrupt(
 
 	    elapsed_ticks++;
 
-	    if (!queue_empty(TIMEOUT_WHEEL_QUEUE(elapsed_ticks)))
+	    if (!queue_empty(TIMEOUT_WHEEL_QUEUE(elapsed_ticks))
+		|| fine_busy != 0)
 		needsoft = TRUE;
 	    simple_unlock_irq(s, &twheel_lock);
 
@@ -391,6 +428,241 @@ void clock_interrupt(
 }
 
 /*
+ *	The time since boot, in nanoseconds, as of the last clock
+ *	interrupt.  No program reads less afterwards: this is the mapped
+ *	uptime, and host_get_uptime64 only adds to it.
+ */
+static uint64_t tick_uptime_ns(void)
+{
+	int64_t seconds, nanoseconds;
+
+	do {
+		seconds = mtime->uptime_value.seconds;
+		__sync_synchronize();
+		nanoseconds = mtime->uptime_value.nanoseconds;
+		__sync_synchronize();
+	} while (seconds != mtime->check_upseconds64);
+
+	return seconds * 1000000000ULL + nanoseconds;
+}
+
+/*
+ *	Whether DEADLINE, from timeout_deadline, has passed.
+ */
+boolean_t timeout_due(uint64_t deadline)
+{
+	return (fine_timer_arm != NULL ? uptime_ns() : tick_uptime_ns())
+		>= deadline;
+}
+
+/*
+ *	The least bit of MASK, which is not 0.
+ */
+static unsigned int fine_lowest_bit(uint64_t mask)
+{
+	unsigned int	low = (unsigned int)mask;
+
+	if (low != 0)
+		return (unsigned int)__builtin_ctz(low);
+	return 32 + (unsigned int)__builtin_ctz((unsigned int)(mask >> 32));
+}
+
+/*
+ *	The queue of a deadline: the place of the deadline inside its tick,
+ *	one of FINE_QUEUES.  A timeout a tick or more away would come round
+ *	to a queue already seen, so nothing that far goes into the queues;
+ *	see arm_timeout and softclock.
+ */
+static unsigned int fine_queue_of(uint64_t deadline)
+{
+	return (unsigned int)((deadline
+			       / ((uint64_t)tick * 1000 / FINE_QUEUES))
+			      & (FINE_QUEUES - 1));
+}
+
+/*
+ *	The first queue which is not empty, from Q on and round about.
+ *	FINE_BUSY is not 0.
+ */
+static unsigned int fine_next_queue(unsigned int q)
+{
+	uint64_t	mask = fine_busy >> q;
+
+	if (mask != 0)
+		return q + fine_lowest_bit(mask);
+	return fine_lowest_bit(fine_busy);
+}
+
+/*
+ *	Put T into the queue of its deadline, behind those which end no
+ *	later.  Most are as long as the ones before them, and so they come
+ *	last.  FINE_FIRST follows if T ends earlier than what was first.
+ *	Call with twheel_lock held.
+ */
+static void enter_fine_timeout(timeout_t t)
+{
+	unsigned int	q = fine_queue_of(t->t_deadline);
+	queue_entry_t	pred = queue_last(&fine_queues[q]);
+
+	while (!queue_end(&fine_queues[q], pred)
+	       && ((timeout_t)pred)->t_deadline > t->t_deadline)
+		pred = queue_prev(pred);
+
+	insque(&t->chain, pred);
+	t->set |= TIMEOUT_FINE;
+
+	if (fine_busy == 0
+	    || t->t_deadline
+	       < ((timeout_t)queue_first(&fine_queues[fine_first]))->t_deadline)
+		fine_first = q;
+	fine_busy |= (uint64_t)1 << q;
+}
+
+/*
+ *	Take T out of the queue of its deadline; FINE_BUSY and FINE_FIRST
+ *	follow where they must.  Call with twheel_lock held.
+ */
+static void leave_fine_timeout(timeout_t t)
+{
+	unsigned int	q = fine_queue_of(t->t_deadline);
+
+	queue_remove(&fine_queues[q], t, timeout_t, chain);
+	t->set &= ~TIMEOUT_FINE;
+
+	if (!queue_empty(&fine_queues[q]))
+		return;
+	fine_busy &= ~((uint64_t)1 << q);
+	if (fine_first == q && fine_busy != 0)
+		fine_first = fine_next_queue(q);
+}
+
+/*
+ *	Set the timer to DEADLINE, the end of the first fine timeout.  Master
+ *	processor only.  Call with twheel_lock held.
+ */
+static void set_fine_timer(uint64_t deadline, uint64_t now)
+{
+	uint64_t	ns = FINE_TIMER_MIN_NS;
+
+	if (deadline > now + ns)
+		ns = deadline - now;
+
+	fine_timer_set = deadline;
+	(*fine_timer_arm)(ns);
+}
+
+/*
+ *	Run a timeout just removed from either queue.  Keep track of a
+ *	private timer until the call returns, even if another processor
+ *	cancels it or sets it again.  A driver timer goes back to the
+ *	static pool at once and may already have another use on return.
+ */
+static spl_t run_timeout(timeout_t t, spl_t s)
+{
+	timer_func_t *fcn = t->fcn;
+	void *arg = t->param;
+	boolean_t allocated = t->set & TIMEOUT_ALLOC;
+
+	if (allocated)
+		t->set = TIMEOUT_ALLOC;
+	else {
+		t->running++;
+		t->set &= ~TIMEOUT_PENDING;
+	}
+	simple_unlock_irq(s, &twheel_lock);
+	assert(fcn != NULL);
+	fcn(arg);
+	s = simple_lock_irq(&twheel_lock);
+	if (!allocated)
+		t->running--;
+	return s;
+}
+
+/*
+ *	Before freeing a private timer, cancel it and then call this
+ *	without any locks its function could take.  No one may arm it
+ *	again.  Only a call already running on another CPU can remain.
+ */
+void drain_timeout(timeout_t t)
+{
+#if NCPUS > 1
+	spl_t s = simple_lock_irq(&twheel_lock);
+
+	while (t->running) {
+		simple_unlock_irq(s, &twheel_lock);
+		cpu_pause();
+		s = simple_lock_irq(&twheel_lock);
+	}
+	simple_unlock_irq(s, &twheel_lock);
+#endif
+}
+
+/*
+ *	Run the fine timeouts which are over and set the timer to the end of
+ *	the next one.  This is what the timer's interrupt does, the one from
+ *	another processor which has put a new timeout in front, and every tick:
+ *	an interrupt which came too early sets the timer again, and for one
+ *	which did not come at all the timeout ends with the next tick.
+ *	With interrupts off.  Only the master processor has something to do
+ *	here, but others may share its logical APIC ID and be interrupted, too.
+ */
+void run_fine_timeouts(void)
+{
+	uint64_t	now = 0;
+	spl_t		s;
+
+	if (cpu_number() != master_cpu)
+		return;
+
+	s = simple_lock_irq(&twheel_lock);
+	/* As if the timer were set to a time long past: a timeout which comes
+	   while the functions run is seen here and needs no interrupt.  */
+	fine_timer_set = 1;
+	while (fine_busy != 0) {
+		unsigned int	q = fine_first;
+		timeout_t	t = (timeout_t)queue_first(&fine_queues[q]);
+
+		if (t->t_deadline > now) {
+			uint64_t	mask;
+
+			now = uptime_ns();
+			if (t->t_deadline > now) {
+				/* An entry more than a tick older than
+				   one in the queue would sit behind it in
+				   a queue come round again: look at the
+				   head of every queue then.  */
+				for (mask = fine_busy; mask != 0;
+				     mask &= mask - 1) {
+					unsigned int	b = fine_lowest_bit(mask);
+					timeout_t	o;
+
+					if (b == q)
+						continue;
+					o = (timeout_t)queue_first(
+							&fine_queues[b]);
+					if (o->t_deadline < t->t_deadline)
+						t = o;
+				}
+				if (fine_queue_of(t->t_deadline) != q) {
+					fine_first =
+						fine_queue_of(t->t_deadline);
+					continue;
+				}
+				set_fine_timer(t->t_deadline, now);
+				break;
+			}
+		}
+
+		leave_fine_timeout(t);
+		t->chain.prev = t->chain.next = NULL;
+		s = run_timeout(t, s);
+	}
+	if (fine_busy == 0)
+		fine_timer_set = 0;
+	simple_unlock_irq(s, &twheel_lock);
+}
+
+/*
  *	There is a nasty race between softclock and reset_timeout.
  *	For example, scheduling code looks at timer_set and calls
  *	reset_timeout, thinking the timer is set.  However, softclock
@@ -425,8 +697,10 @@ void softclock(void)
 	int steps;
 
 	unsigned long curticks;
+	uint64_t now;
 	spl_t	s;
 
+	now = uptime_ns();
 	steps = 0;
 	s = simple_lock_irq(&twheel_lock);
 	while (softticks != elapsed_ticks) {
@@ -437,8 +711,30 @@ void softclock(void)
 		/* Iterate over all elements within spoke checking that we did not wrap back to a spoke */
 		while (! ((t >= (timeout_t)&timeoutwheel[0])
 		       && (t < (timeout_t)&timeoutwheel[TIMEOUT_WHEEL_SIZE])) ) {
-			if (t->t_time != curticks) {
-				t = (timeout_t)queue_next(&t->chain);
+			if (t->t_time != curticks
+			    || (t->t_deadline
+				&& (fine_timer_arm != NULL
+				    || !timeout_due(t->t_deadline)))) {
+				timeout_t next = (timeout_t)queue_next(&t->chain);
+
+				if (t->t_time == curticks) {
+					queue_remove(spoke, t, timeout_t, chain);
+					if (fine_timer_arm != NULL
+					    && t->t_deadline != 0
+					    && (t->t_deadline <= now
+						|| t->t_deadline - now
+						   < (uint64_t)tick * 1000))
+						/* The timer sees to the rest. */
+						enter_fine_timeout(t);
+					else {
+						/* Its ticks have passed but its
+						   time has not: one tick more. */
+						t->t_time = elapsed_ticks + 1;
+						queue_enter(TIMEOUT_WHEEL_QUEUE(t->t_time),
+							    t, timeout_t, chain);
+					}
+				}
+				t = next;
 
 				if (++steps >= MAX_SOFTCLOCK_STEPS) {
 					nextsoftcheck = t;
@@ -449,29 +745,88 @@ void softclock(void)
 					steps = 0;
 				}
 			} else {
-				void (*t_fcn)(void *);
-				void *t_arg;
-
 				nextsoftcheck = (timeout_t)queue_next(&t->chain);
 				queue_remove(spoke, t, timeout_t, chain);
 				t->chain.prev = t->chain.next = NULL;
-				t_fcn = t->fcn;
-				t_arg = t->param;
-				if (t->set & TIMEOUT_ALLOC)
-					t->set = TIMEOUT_ALLOC;
-				else
-					t->set &= ~TIMEOUT_PENDING;
-				simple_unlock_irq(s, &twheel_lock);
-				assert(t_fcn != 0);
-				t_fcn(t_arg); /* call function at elapsed */
-				s = simple_lock_irq(&twheel_lock);
+				s = run_timeout(t, s);
 				steps = 0;
 				t = nextsoftcheck;
 			}
 		}
 	}
 	nextsoftcheck = NULL;
+#if	NCPUS > 1
+	{
+		boolean_t	ask = FALSE;
+
+		if (fine_timer_arm != NULL && cpu_number() != master_cpu
+		    && fine_busy != 0) {
+			timeout_t	t = (timeout_t)
+				queue_first(&fine_queues[fine_first]);
+
+			if (fine_timer_set == 0
+			    || t->t_deadline < fine_timer_set) {
+				fine_timer_set = t->t_deadline;
+				ask = TRUE;
+			}
+		}
+		simple_unlock_irq(s, &twheel_lock);
+		if (ask)
+			cause_timeout_check();
+	}
+#else	/* NCPUS > 1 */
 	simple_unlock_irq(s, &twheel_lock);
+#endif	/* NCPUS > 1 */
+
+	if (fine_timer_arm != NULL)
+		run_fine_timeouts();
+}
+
+#if	MACH_TICKLESS
+/*
+ *	The tick stops: from now on elapsed_ticks is only brought up to
+ *	date when the master processor wakes.  Master processor only.
+ */
+void timeout_tick_stops(void)
+{
+	spl_t	s;
+
+	s = simple_lock_irq(&twheel_lock);
+	ticks_read = last_hpc_read;
+	tickless_active = 1;
+	simple_unlock_irq(s, &twheel_lock);
+}
+#endif	/* MACH_TICKLESS */
+
+/*
+ *	The ticks which have passed while the tick is stopped and are not
+ *	counted in elapsed_ticks yet, rounded up so that no wait which is
+ *	reckoned from here ends early.  Call with twheel_lock held.
+ */
+static unsigned long ticks_uncounted_locked(void)
+{
+#if	MACH_TICKLESS
+	if (tickless_active) {
+		uint64_t	now = hpclock_read_ns();
+		uint64_t	ns_per_tick = (uint64_t)tick * 1000;
+
+		if (now > ticks_read)
+			return (now - ticks_read + ns_per_tick - 1)
+				/ ns_per_tick;
+	}
+#endif	/* MACH_TICKLESS */
+	return 0;
+}
+
+unsigned long timeout_ticks_now(void)
+{
+	unsigned long	ticks;
+	spl_t		s;
+
+	s = simple_lock_irq(&twheel_lock);
+	ticks = elapsed_ticks + ticks_uncounted_locked();
+	simple_unlock_irq(s, &twheel_lock);
+	return ticks;
 }
 
 /*
@@ -507,28 +862,65 @@ int timeout_next_tick(void)
 		while (! ((t >= (timeout_t)&timeoutwheel[0])
 		       && (t < (timeout_t)&timeoutwheel[TIMEOUT_WHEEL_SIZE])) ) {
 			if (t->t_time == curticks) {
+#if	MACH_TICKLESS && NCPUS > 1
+				idle_wake_tick = curticks;
+#endif
 				simple_unlock_irq(s, &twheel_lock);
 				return offset - 1;
 			}
 			t = (timeout_t)queue_next(&t->chain);
 		}
 	}
+#if	MACH_TICKLESS && NCPUS > 1
+	idle_wake_tick = softticks + TIMEOUT_WHEEL_SIZE;
+#endif
 	simple_unlock_irq(s, &twheel_lock);
 	return -1;
 }
 
 /*
- *	Set timeout.
- *
- *	Parameters:
- *		t 	 preallocated timeout. Function and param are already set.
- *		interval time-out interval, in ticks.
+ *	Put T into the list of fine timeouts and see to it that the timer is
+ *	set to its end if that comes first.  Call with twheel_lock held, taken
+ *	at S; it is dropped, since a processor which waits for another to take
+ *	an interrupt must not hold it.
  */
-void set_timeout(
-	timeout_t	t,	/* already loaded */
-	unsigned int	interval)
+static void arm_fine_timeout(
+	timeout_t	t,
+	spl_t		s)
+{
+#if	NCPUS > 1
+	boolean_t	check = FALSE;
+#endif
+
+	enter_fine_timeout(t);
+	if ((timeout_t)queue_first(&fine_queues[fine_first]) == t
+	    && (fine_timer_set == 0 || t->t_deadline < fine_timer_set)) {
+#if	NCPUS > 1
+		if (cpu_number() != master_cpu) {
+			fine_timer_set = t->t_deadline;
+			check = TRUE;
+		} else
+#endif	/* NCPUS > 1 */
+			set_fine_timer(t->t_deadline, uptime_ns());
+	}
+	simple_unlock_irq(s, &twheel_lock);
+
+#if	NCPUS > 1
+	if (check)
+		cause_timeout_check();
+#endif	/* NCPUS > 1 */
+}
+
+static void arm_timeout(
+	timeout_t	t,
+	unsigned int	interval,
+	uint64_t	deadline)
 {
 	spl_t s;
+	unsigned long uncounted;
+#if	MACH_TICKLESS && NCPUS > 1
+	boolean_t wake = FALSE;
+#endif
 
 	/* A timeout is allowed to be already set and set again.
 	 * This results in a call to reset_timeout first to remove it
@@ -542,19 +934,107 @@ void set_timeout(
 	assert (!(t->set & (TIMEOUT_ACTIVE | TIMEOUT_PENDING)));
 
 	t->set |= TIMEOUT_ACTIVE | TIMEOUT_PENDING;
+	t->t_deadline = deadline;
 
-	/* Start counting after next tick, to avoid partial ticks.  */
-	t->t_time = elapsed_ticks + interval + 1;
+	/* Ticks which have passed and are not counted yet, while the tick
+	   is stopped.  */
+	uncounted = ticks_uncounted_locked();
+
+	if (deadline != 0 && fine_timer_arm != NULL) {
+		uint64_t	now = uptime_ns();
+		uint64_t	last = tick_uptime_ns();
+		unsigned long	ticks = deadline > last
+			? (deadline - last) / ((uint64_t)tick * 1000) : 0;
+
+		/* The queues of the fine timeouts hold a tick and no more:
+		   one further away would come round to a queue of this
+		   tick.  It waits in the wheel until its tick comes and
+		   softclock puts it into the queues at its start.  */
+		if (deadline <= now
+		    || deadline - now < (uint64_t)tick * 1000) {
+			arm_fine_timeout(t, s);
+			return;
+		}
+
+		t->t_time = elapsed_ticks + ticks;
+	} else
+		/* Start counting after next tick, to avoid partial ticks.  */
+		t->t_time = elapsed_ticks + interval + 1 + uncounted;
 
 	/* Insert new timeout at the end of the corresponding wheel entry.  */
 	queue_enter(TIMEOUT_WHEEL_QUEUE(t->t_time), t, timeout_t, chain);
 
+#if	MACH_TICKLESS && NCPUS > 1
+	/* The master processor sleeps past this one unless it is woken
+	   to look again.  */
+	if (tickless_active && cpu_number() != master_cpu
+	    && (long)(t->t_time - idle_wake_tick) < 0) {
+		idle_wake_tick = t->t_time;
+		wake = TRUE;
+	}
+#endif	/* MACH_TICKLESS && NCPUS > 1 */
+
 	simple_unlock_irq(s, &twheel_lock);
+
+#if	MACH_TICKLESS && NCPUS > 1
+	if (wake)
+		cause_ast_check(master_processor);
+#endif	/* MACH_TICKLESS && NCPUS > 1 */
+}
+
+/*
+ *	Set timeout.
+ *
+ *	Parameters:
+ *		t 	 preallocated timeout. Function and param are already set.
+ *		interval time-out interval, in ticks.
+ */
+void set_timeout(
+	timeout_t	t,	/* already loaded */
+	unsigned int	interval)
+{
+	arm_timeout(t, interval, 0);
+}
+
+/*
+ *	Set timeout, MSEC milliseconds from now.
+ *
+ *	Counting ticks alone has to allow for the current tick, which has
+ *	partly passed, with one tick more, and a wait which begins just
+ *	after a tick then lasts that much longer.  With a finer clock the
+ *	timeout is put at the first tick at which the time can be over, and
+ *	the clock says then whether it is.
+ */
+void set_timeout_msec(
+	timeout_t	t,
+	uint32_t	msec)
+{
+	uint64_t	deadline = timeout_deadline(msec);
+	unsigned int	ticks = ((uint64_t) msec * hz + 999) / 1000;
+
+	if (deadline == 0)
+		set_timeout(t, ticks);
+	else
+		arm_timeout(t, ticks - 1, deadline);
+}
+
+/*
+ *	Set timeout to DEADLINE, which comes from timeout_deadline.  Without a
+ *	fine_timer_arm it expires at the first tick after INTERVAL ticks, as
+ *	with set_timeout, at which DEADLINE has passed.  If DEADLINE is 0 only
+ *	INTERVAL counts.
+ */
+void set_timeout_until(
+	timeout_t	t,
+	unsigned int	interval,
+	uint64_t	deadline)
+{
+	arm_timeout(t, interval, deadline);
 }
 
 boolean_t reset_timeout(timeout_t t)
 {
-	queue_head_t *spoke;
+	queue_head_t *queue;
 	spl_t s;
 
 	s = simple_lock_irq(&twheel_lock);
@@ -566,14 +1046,17 @@ boolean_t reset_timeout(timeout_t t)
 
 	t->set &= ~(TIMEOUT_PENDING | TIMEOUT_ACTIVE);
 
-	spoke = TIMEOUT_WHEEL_QUEUE(t->t_time);
-
-	if (nextsoftcheck == t)
-		nextsoftcheck = (timeout_t)queue_next(&t->chain);
-
-	assert (!queue_empty(spoke));
-
-	queue_remove(spoke, t, timeout_t, chain);
+	if (t->set & TIMEOUT_FINE) {
+		/* The timer stays set, its interrupt then finds nothing to
+		   run.  */
+		leave_fine_timeout(t);
+	} else {
+		queue = TIMEOUT_WHEEL_QUEUE(t->t_time);
+		if (nextsoftcheck == t)
+			nextsoftcheck = (timeout_t)queue_next(&t->chain);
+		assert (!queue_empty(queue));
+		queue_remove(queue, t, timeout_t, chain);
+	}
 	t->chain.prev = t->chain.next = NULL;
 	simple_unlock_irq(s, &twheel_lock);
 	return TRUE;
@@ -587,6 +1070,8 @@ void init_timeout(void)
 	simple_lock_init_irq(&twheel_lock);
 	for (i = 0; i < TIMEOUT_WHEEL_SIZE; i++)
 		queue_init(&timeoutwheel[i]);
+	for (i = 0; i < FINE_QUEUES; i++)
+		queue_init(&fine_queues[i]);
 	elapsed_ticks = 0;
 	softticks = 0;
 }
@@ -638,6 +1123,30 @@ time_value64_add_hpc(time_value64_t *value, uint64_t last_hpc,
 	    ns = (tick * 1000) - 1;
 
 	time_value64_add_nanos(value, ns);
+}
+
+/*
+ *	The time since boot, in nanoseconds, as of now.
+ */
+static uint64_t uptime_ns(void)
+{
+	time_value64_t now;
+
+	read_mapped_uptime(&now);
+	return now.seconds * 1000000000ULL + now.nanoseconds;
+}
+
+/*
+ *	The time since boot at which a wait of MSEC milliseconds begun now
+ *	is over.  0 if there is nothing to wait for, or no clock finer than
+ *	the tick, so that only ticks can be counted.
+ */
+uint64_t timeout_deadline(uint32_t msec)
+{
+	if (msec == 0 || hpclock_read_ns == NULL || mtime == NULL)
+		return 0;
+
+	return uptime_ns() + msec * 1000000ULL;
 }
 
 /*
@@ -708,6 +1217,9 @@ void clock_catchup(boolean_t tick_started)
 
 	s1 = simple_lock_irq(&twheel_lock);
 	elapsed_ticks += add_ticks;
+#if	MACH_TICKLESS
+	ticks_read = now;
+#endif
 	simple_unlock_irq(s1, &twheel_lock);
 
 

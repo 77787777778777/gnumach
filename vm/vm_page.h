@@ -115,7 +115,7 @@ struct vm_page {
 			external_laundry:1,	/* same as laundry for external pagers (P)*/
 			free:1,		/* page is on free list (P) */
 			reference:1,	/* page has been used (P) */
-			external:1,	/* page in external object (P) */
+			external:1,	/* not stored by the default pager (P) */
 			:0;
 
 	/*
@@ -144,6 +144,10 @@ struct vm_page {
 
 	vm_prot_t	page_lock:3;	/* Uses prohibited by data manager (O) */
 	vm_prot_t	unlock_request:3;	/* Outstanding unlock request (O) */
+	unsigned int	writing:1;	/* Page is busy, and is mapped for
+					 *  writing without the lock; a copy
+					 *  which is made now needs a page of
+					 *  its own (O) */
 
 	struct {} vm_page_footer;
 
@@ -203,6 +207,13 @@ extern
 int	vm_page_laundry_count;	/* How many pages being laundered? */
 extern
 int	vm_page_external_laundry_count;	/* How many external pages being paged out? */
+extern
+unsigned int	vm_page_external_held_count;	/* How many pages were sent to
+						   external pagers and have not
+						   been freed? */
+extern
+unsigned int	vm_page_nr_standstill;	/* How often in a row did the pageout
+					   daemon wait and get no page? */
 
 decl_simple_lock_data(extern,vm_page_queue_lock);/* lock on active and inactive
 						   page queues */
@@ -257,6 +268,7 @@ extern void		vm_page_copy(vm_page_t src_m, vm_page_t dest_m);
 
 extern void		vm_page_wire(vm_page_t);
 extern void		vm_page_unwire(vm_page_t);
+extern void		vm_page_protect(vm_page_t, vm_prot_t);
 
 #if	MACH_VM_DEBUG
 extern unsigned int	vm_page_info(
@@ -277,6 +289,7 @@ extern unsigned int	vm_page_info(
 #define PAGE_WAKEUP_DONE(m)					\
 		MACRO_BEGIN					\
 		(m)->busy = FALSE;				\
+		(m)->writing = FALSE;				\
 		if ((m)->wanted) {				\
 			(m)->wanted = FALSE;			\
 			thread_wakeup(((event_t) m));		\
@@ -300,10 +313,15 @@ extern unsigned int	vm_page_info(
 
 /*
  *	Macro to be used in place of pmap_enter()
+ *
+ *	The page has to be busy, or its object locked, so that
+ *	vm_object_copy_delayed() cannot miss the mapping.
  */
 
 #define PMAP_ENTER(pmap, virtual_address, page, protection, wired) \
 		MACRO_BEGIN					\
+		if (((protection) & VM_PROT_WRITE) && (page)->tabled) \
+			(page)->object->write_mapped = TRUE;	\
 		pmap_enter_page(				\
 			(pmap),					\
 			(virtual_address),			\
@@ -584,6 +602,11 @@ boolean_t vm_page_balance(void);
 boolean_t vm_page_evict(boolean_t *should_wait);
 
 /*
+ * Return whether the last call of vm_page_evict has found nothing to evict.
+ */
+boolean_t vm_page_exhausted(void);
+
+/*
  * Turn active pages into inactive ones for second-chance LRU
  * approximation.
  *
@@ -595,6 +618,17 @@ boolean_t vm_page_evict(boolean_t *should_wait);
  * frequent refills.
  */
 void vm_page_refill_inactive(void);
+
+/*
+ * Take note that the pageout daemon has to wait.
+ *
+ * If it had to do so several times and no page came back meanwhile, although
+ * external pagers have some, threads which wait for memory may take a few pages
+ * from the reserve, since one of them may be needed to free others.
+ *
+ * vm_page_queue_free_lock must be held before calling this function.
+ */
+void vm_page_standstill(void);
 
 /*
  * Print vmstat information

@@ -97,6 +97,7 @@ ipc_entry_alloc(
 	entry->ie_bits = 0;
 	entry->ie_object = IO_NULL;
 	entry->ie_request = 0;
+	entry->ie_urefs = 0;
 	entry->ie_name = (mach_port_name_t) key;
 
 	*entryp = entry;
@@ -146,6 +147,7 @@ ipc_entry_alloc_name(
 		entry->ie_bits = 0;
 		entry->ie_object = IO_NULL;
 		entry->ie_request = 0;
+		entry->ie_urefs = 0;
 		entry->ie_name = name;
 
 		if (slot != NULL)
@@ -183,6 +185,7 @@ ipc_entry_alloc_name(
 	assert(entry->ie_object == IO_NULL);
 	assert(entry->ie_name == name);
 	entry->ie_request = 0;
+	entry->ie_urefs = 0;
 
 	space->is_size += 1;
 	*entryp = entry;

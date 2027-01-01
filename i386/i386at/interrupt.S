@@ -62,6 +62,13 @@ ENTRY(interrupt)
 
 	cmpl	$CALL_IO_PERM_UPDATE,%ecx	/* was this an SMP I/O bitmap update? */
 	je	_call_io_perm_update
+
+	cmpl	$CALL_APIC_ERROR,%ecx	/* did the local APIC find an error? */
+	je	_call_apic_error
+#endif
+#ifdef APIC
+	cmpl	$CALL_TIMEOUT_CHECK,%ecx	/* was this for a timeout between two ticks? */
+	je	_call_timeout_check
 #endif
 
 	movb	EXT(irqinfo)(,%ecx,2),%al	/* look up irq_info[irq].trigger */
@@ -159,6 +166,18 @@ _call_local_ast:
 _call_io_perm_update:
 	call	EXT(lapic_eoi)		/* lapic EOI */
 	call	EXT(io_perm_update_interrupt)
+	jmp	_completed
+
+_call_apic_error:
+	call	EXT(lapic_eoi)		/* lapic EOI */
+	call	EXT(lapic_error_interrupt)
+	jmp	_completed
+
+#endif
+#ifdef APIC
+_call_timeout_check:
+	call	EXT(lapic_eoi)		/* lapic EOI */
+	call	EXT(run_fine_timeouts)
 	jmp	_completed
 
 #endif

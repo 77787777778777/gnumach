@@ -291,7 +291,7 @@ ipc_right_dnrequest(
 
 		if ((bits & MACH_PORT_TYPE_DEAD_NAME) &&
 		    immediate && (notify != IP_NULL)) {
-			mach_port_urefs_t urefs = IE_BITS_UREFS(bits);
+			mach_port_urefs_t urefs = entry->ie_urefs;
 
 			assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_DEAD_NAME);
 			assert(urefs > 0);
@@ -301,7 +301,7 @@ ipc_right_dnrequest(
 				return KERN_UREFS_OVERFLOW;
 			}
 
-			entry->ie_bits = bits + 1; /* increment urefs */
+			entry->ie_urefs++;
 			is_write_unlock(space);
 
 			ipc_notify_dead_name(notify, name);
@@ -407,7 +407,7 @@ ipc_right_check(
 
 	bits = entry->ie_bits;
 	assert((bits & MACH_PORT_TYPE_RECEIVE) == 0);
-	assert(IE_BITS_UREFS(bits) > 0);
+	assert(entry->ie_urefs > 0);
 
 	if (bits & MACH_PORT_TYPE_SEND) {
 		assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_SEND);
@@ -423,7 +423,7 @@ ipc_right_check(
 		ipc_reverse_remove(space, (ipc_object_t) port);
 	} else {
 		assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_SEND_ONCE);
-		assert(IE_BITS_UREFS(bits) == 1);
+		assert(entry->ie_urefs == 1);
 		assert((bits & IE_BITS_MAREQUEST) == 0);
 	}
 
@@ -434,10 +434,10 @@ ipc_right_check(
 	bits = (bits &~ IE_BITS_TYPE_MASK) | MACH_PORT_TYPE_DEAD_NAME;
 
 	if (entry->ie_request != 0) {
-		assert(IE_BITS_UREFS(bits) < MACH_PORT_UREFS_MAX);
+		assert(entry->ie_urefs < MACH_PORT_UREFS_MAX);
 
 		entry->ie_request = 0;
-		bits++;		/* increment urefs */
+		entry->ie_urefs++;
 	}
 
 	entry->ie_bits = bits;
@@ -738,15 +738,15 @@ ipc_right_dealloc(
 	    case MACH_PORT_TYPE_DEAD_NAME: {
 	    dead_name:
 
-		assert(IE_BITS_UREFS(bits) > 0);
+		assert(entry->ie_urefs > 0);
 		assert(entry->ie_request == 0);
 		assert(entry->ie_object == IO_NULL);
 		assert((bits & IE_BITS_MAREQUEST) == 0);
 
-		if (IE_BITS_UREFS(bits) == 1)
+		if (entry->ie_urefs == 1)
 			ipc_entry_dealloc(space, name, entry);
-		else
-			entry->ie_bits = bits-1; /* decrement urefs */
+		else if (!MACH_PORT_UREFS_TOPPED(entry->ie_urefs))
+			entry->ie_urefs--;
 
 		is_write_unlock(space);
 		break;
@@ -755,7 +755,7 @@ ipc_right_dealloc(
 	    case MACH_PORT_TYPE_SEND_ONCE: {
 		ipc_port_t port, dnrequest;
 
-		assert(IE_BITS_UREFS(bits) == 1);
+		assert(entry->ie_urefs == 1);
 		assert((bits & IE_BITS_MAREQUEST) == 0);
 
 		port = (ipc_port_t) entry->ie_object;
@@ -790,7 +790,7 @@ ipc_right_dealloc(
 		ipc_port_t nsrequest = IP_NULL;
 		mach_port_mscount_t mscount = 0; /* '=0' to shut up lint */
 
-		assert(IE_BITS_UREFS(bits) > 0);
+		assert(entry->ie_urefs > 0);
 
 		port = (ipc_port_t) entry->ie_object;
 		assert(port != IP_NULL);
@@ -804,7 +804,7 @@ ipc_right_dealloc(
 
 		assert(port->ip_srights > 0);
 
-		if (IE_BITS_UREFS(bits) == 1) {
+		if (entry->ie_urefs == 1) {
 			if (--port->ip_srights == 0) {
 				nsrequest = port->ip_nsrequest;
 				if (nsrequest != IP_NULL) {
@@ -824,8 +824,8 @@ ipc_right_dealloc(
 			ip_release(port);
 			entry->ie_object = IO_NULL;
 			ipc_entry_dealloc(space, name, entry);
-		} else
-			entry->ie_bits = bits-1; /* decrement urefs */
+		} else if (!MACH_PORT_UREFS_TOPPED(entry->ie_urefs))
+			entry->ie_urefs--;
 
 		ip_unlock(port); /* even if dropped a ref, port is active */
 		is_write_unlock(space);
@@ -843,7 +843,7 @@ ipc_right_dealloc(
 		ipc_port_t nsrequest = IP_NULL;
 		mach_port_mscount_t mscount = 0; /* '=0' to shut up lint */
 
-		assert(IE_BITS_UREFS(bits) > 0);
+		assert(entry->ie_urefs > 0);
 
 		port = (ipc_port_t) entry->ie_object;
 		assert(port != IP_NULL);
@@ -854,7 +854,7 @@ ipc_right_dealloc(
 		assert(port->ip_receiver == space);
 		assert(port->ip_srights > 0);
 
-		if (IE_BITS_UREFS(bits) == 1) {
+		if (entry->ie_urefs == 1) {
 			if (--port->ip_srights == 0) {
 				nsrequest = port->ip_nsrequest;
 				if (nsrequest != IP_NULL) {
@@ -863,10 +863,10 @@ ipc_right_dealloc(
 				}
 			}
 
-			entry->ie_bits = bits &~ (IE_BITS_UREFS_MASK|
-						  MACH_PORT_TYPE_SEND);
-		} else
-			entry->ie_bits = bits-1; /* decrement urefs */
+			entry->ie_bits = bits &~ MACH_PORT_TYPE_SEND;
+			entry->ie_urefs = 0;
+		} else if (!MACH_PORT_UREFS_TOPPED(entry->ie_urefs))
+			entry->ie_urefs--;
 
 		ip_unlock(port);
 		is_write_unlock(space);
@@ -922,7 +922,7 @@ ipc_right_delta(
 			goto invalid_right;
 
 		assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_PORT_SET);
-		assert(IE_BITS_UREFS(bits) == 0);
+		assert(entry->ie_urefs == 0);
 		assert((bits & IE_BITS_MAREQUEST) == 0);
 		assert(entry->ie_request == 0);
 
@@ -982,8 +982,8 @@ ipc_right_delta(
 		if (bits & MACH_PORT_TYPE_SEND) {
 			assert(IE_BITS_TYPE(bits) ==
 					MACH_PORT_TYPE_SEND_RECEIVE);
-			assert(IE_BITS_UREFS(bits) > 0);
-			assert(IE_BITS_UREFS(bits) < MACH_PORT_UREFS_MAX);
+			assert(entry->ie_urefs > 0);
+			assert(entry->ie_urefs < MACH_PORT_UREFS_MAX);
 			assert(port->ip_srights > 0);
 
 			/*
@@ -999,14 +999,14 @@ ipc_right_delta(
 
 			if (entry->ie_request != 0) {
 				entry->ie_request = 0;
-				bits++;	/* increment urefs */
+				entry->ie_urefs++;
 			}
 
 			entry->ie_bits = bits;
 			entry->ie_object = IO_NULL;
 		} else {
 			assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_RECEIVE);
-			assert(IE_BITS_UREFS(bits) == 0);
+			assert(entry->ie_urefs == 0);
 
 			dnrequest = ipc_right_dncancel_macro(space, port,
 							     name, entry);
@@ -1031,7 +1031,7 @@ ipc_right_delta(
 			goto invalid_right;
 
 		assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_SEND_ONCE);
-		assert(IE_BITS_UREFS(bits) == 1);
+		assert(entry->ie_urefs == 1);
 		assert((bits & IE_BITS_MAREQUEST) == 0);
 
 		if ((delta > 0) || (delta < -1))
@@ -1087,21 +1087,26 @@ ipc_right_delta(
 			goto invalid_right;
 
 		assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_DEAD_NAME);
-		assert(IE_BITS_UREFS(bits) > 0);
+		assert(entry->ie_urefs > 0);
 		assert((bits & IE_BITS_MAREQUEST) == 0);
 		assert(entry->ie_object == IO_NULL);
 		assert(entry->ie_request == 0);
 
-		urefs = IE_BITS_UREFS(bits);
+		urefs = entry->ie_urefs;
 		if (MACH_PORT_UREFS_UNDERFLOW(urefs, delta))
 			goto invalid_value;
 		if (MACH_PORT_UREFS_OVERFLOW(urefs, delta))
 			goto urefs_overflow;
 
+		/* a topped count can only be released as a whole */
+		if (delta < 0 && MACH_PORT_UREFS_TOPPED(urefs)
+		    && (urefs + delta) != 0)
+			delta = 0;
+
 		if ((urefs + delta) == 0)
 			ipc_entry_dealloc(space, name, entry);
 		else
-			entry->ie_bits = bits + delta;
+			entry->ie_urefs = urefs + delta;
 
 		is_write_unlock(space);
 		break;
@@ -1119,11 +1124,16 @@ ipc_right_delta(
 
 		/* maximum urefs for send is MACH_PORT_UREFS_MAX-1 */
 
-		urefs = IE_BITS_UREFS(bits);
+		urefs = entry->ie_urefs;
 		if (MACH_PORT_UREFS_UNDERFLOW(urefs, delta))
 			goto invalid_value;
 		if (MACH_PORT_UREFS_OVERFLOW(urefs+1, delta))
 			goto urefs_overflow;
+
+		/* a topped count can only be released as a whole */
+		if (delta < 0 && MACH_PORT_UREFS_TOPPED(urefs)
+		    && (urefs + delta) != 0)
+			delta = 0;
 
 		port = (ipc_port_t) entry->ie_object;
 		assert(port != IP_NULL);
@@ -1151,8 +1161,8 @@ ipc_right_delta(
 				assert(IE_BITS_TYPE(bits) ==
 						MACH_PORT_TYPE_SEND_RECEIVE);
 
-				entry->ie_bits = bits &~ (IE_BITS_UREFS_MASK|
-							  MACH_PORT_TYPE_SEND);
+				entry->ie_bits = bits &~ MACH_PORT_TYPE_SEND;
+				entry->ie_urefs = 0;
 			} else {
 				assert(IE_BITS_TYPE(bits) ==
 						MACH_PORT_TYPE_SEND);
@@ -1170,7 +1180,7 @@ ipc_right_delta(
 				ipc_entry_dealloc(space, name, entry);
 			}
 		} else
-			entry->ie_bits = bits + delta;
+			entry->ie_urefs = urefs + delta;
 
 		ip_unlock(port); /* even if dropped a ref, port is active */
 		is_write_unlock(space);
@@ -1252,7 +1262,7 @@ ipc_right_info(
 		type |= MACH_PORT_TYPE_MAREQUEST;
 
 	*typep = type;
-	*urefsp = IE_BITS_UREFS(bits);
+	*urefsp = entry->ie_urefs;
 	return KERN_SUCCESS;
 }
 
@@ -1434,7 +1444,7 @@ ipc_right_copyin(
 		if (bits & MACH_PORT_TYPE_SEND) {
 			assert(IE_BITS_TYPE(bits) ==
 					MACH_PORT_TYPE_SEND_RECEIVE);
-			assert(IE_BITS_UREFS(bits) > 0);
+			assert(entry->ie_urefs > 0);
 			assert(port->ip_srights > 0);
 
 			entry->ie_name = name;
@@ -1443,7 +1453,7 @@ ipc_right_copyin(
 			ip_reference(port);
 		} else {
 			assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_RECEIVE);
-			assert(IE_BITS_UREFS(bits) == 0);
+			assert(entry->ie_urefs == 0);
 
 			dnrequest = ipc_right_dncancel_macro(space, port,
 							     name, entry);
@@ -1483,7 +1493,7 @@ ipc_right_copyin(
 		if ((bits & MACH_PORT_TYPE_SEND_RIGHTS) == 0)
 			goto invalid_right;
 
-		assert(IE_BITS_UREFS(bits) > 0);
+		assert(entry->ie_urefs > 0);
 
 		port = (ipc_port_t) entry->ie_object;
 		assert(port != IP_NULL);
@@ -1525,7 +1535,7 @@ ipc_right_copyin(
 		if ((bits & MACH_PORT_TYPE_SEND_RIGHTS) == 0)
 			goto invalid_right;
 
-		assert(IE_BITS_UREFS(bits) > 0);
+		assert(entry->ie_urefs > 0);
 
 		port = (ipc_port_t) entry->ie_object;
 		assert(port != IP_NULL);
@@ -1546,7 +1556,7 @@ ipc_right_copyin(
 
 		assert(port->ip_srights > 0);
 
-		if (IE_BITS_UREFS(bits) == 1) {
+		if (entry->ie_urefs == 1) {
 			if (bits & MACH_PORT_TYPE_RECEIVE) {
 				assert(port->ip_receiver_name == name);
 				assert(port->ip_receiver == space);
@@ -1568,12 +1578,13 @@ ipc_right_copyin(
 
 				entry->ie_object = IO_NULL;
 			}
-			entry->ie_bits = bits &~
-				(IE_BITS_UREFS_MASK|MACH_PORT_TYPE_SEND);
+			entry->ie_bits = bits &~ MACH_PORT_TYPE_SEND;
+			entry->ie_urefs = 0;
 		} else {
 			port->ip_srights++;
 			ip_reference(port);
-			entry->ie_bits = bits-1; /* decrement urefs */
+			if (!MACH_PORT_UREFS_TOPPED(entry->ie_urefs))
+				entry->ie_urefs--;
 		}
 
 		ip_unlock(port);
@@ -1595,7 +1606,7 @@ ipc_right_copyin(
 		if ((bits & MACH_PORT_TYPE_SEND_RIGHTS) == 0)
 			goto invalid_right;
 
-		assert(IE_BITS_UREFS(bits) > 0);
+		assert(entry->ie_urefs > 0);
 
 		port = (ipc_port_t) entry->ie_object;
 		assert(port != IP_NULL);
@@ -1615,7 +1626,7 @@ ipc_right_copyin(
 		}
 
 		assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_SEND_ONCE);
-		assert(IE_BITS_UREFS(bits) == 1);
+		assert(entry->ie_urefs == 1);
 		assert((bits & IE_BITS_MAREQUEST) == 0);
 		assert(port->ip_sorights > 0);
 
@@ -1642,7 +1653,7 @@ ipc_right_copyin(
 
     copy_dead:
 	assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_DEAD_NAME);
-	assert(IE_BITS_UREFS(bits) > 0);
+	assert(entry->ie_urefs > 0);
 	assert((bits & IE_BITS_MAREQUEST) == 0);
 	assert(entry->ie_request == 0);
 	assert(entry->ie_object == 0);
@@ -1656,7 +1667,7 @@ ipc_right_copyin(
 
     move_dead:
 	assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_DEAD_NAME);
-	assert(IE_BITS_UREFS(bits) > 0);
+	assert(entry->ie_urefs > 0);
 	assert((bits & IE_BITS_MAREQUEST) == 0);
 	assert(entry->ie_request == 0);
 	assert(entry->ie_object == 0);
@@ -1664,10 +1675,10 @@ ipc_right_copyin(
 	if (!deadok)
 		goto invalid_right;
 
-	if (IE_BITS_UREFS(bits) == 1)
+	if (entry->ie_urefs == 1)
 		entry->ie_bits = bits &~ MACH_PORT_TYPE_DEAD_NAME;
-	else
-		entry->ie_bits = bits-1; /* decrement urefs */
+	else if (!MACH_PORT_UREFS_TOPPED(entry->ie_urefs))
+		entry->ie_urefs--;
 
 	*objectp = IO_DEAD;
 	*sorightp = IP_NULL;
@@ -1712,37 +1723,36 @@ ipc_right_copyin_undo(
 		assert(object != IO_DEAD);
 
 		entry->ie_bits = ((bits &~ IE_BITS_RIGHT_MASK) |
-				  MACH_PORT_TYPE_DEAD_NAME | 2);
+				  MACH_PORT_TYPE_DEAD_NAME);
+		entry->ie_urefs = 2;
 	} else if (IE_BITS_TYPE(bits) == MACH_PORT_TYPE_NONE) {
 		assert((msgt_name == MACH_MSG_TYPE_MOVE_SEND) ||
 		       (msgt_name == MACH_MSG_TYPE_MOVE_SEND_ONCE));
 		assert(entry->ie_object == IO_NULL);
 
 		entry->ie_bits = ((bits &~ IE_BITS_RIGHT_MASK) |
-				  MACH_PORT_TYPE_DEAD_NAME | 1);
+				  MACH_PORT_TYPE_DEAD_NAME);
+		entry->ie_urefs = 1;
 	} else if (IE_BITS_TYPE(bits) == MACH_PORT_TYPE_DEAD_NAME) {
 		assert(entry->ie_object == IO_NULL);
 		assert(object == IO_DEAD);
-		assert(IE_BITS_UREFS(bits) > 0);
+		assert(entry->ie_urefs > 0);
 
-		if (msgt_name != MACH_MSG_TYPE_COPY_SEND) {
-			assert(IE_BITS_UREFS(bits) < MACH_PORT_UREFS_MAX);
-
-			entry->ie_bits = bits+1; /* increment urefs */
-		}
+		/* the copyin took nothing from a topped count */
+		if (msgt_name != MACH_MSG_TYPE_COPY_SEND
+		    && !MACH_PORT_UREFS_TOPPED(entry->ie_urefs))
+			entry->ie_urefs++;
 	} else {
 		assert((msgt_name == MACH_MSG_TYPE_MOVE_SEND) ||
 		       (msgt_name == MACH_MSG_TYPE_COPY_SEND));
 		assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_SEND);
 		assert(object != IO_DEAD);
 		assert(entry->ie_object == object);
-		assert(IE_BITS_UREFS(bits) > 0);
+		assert(entry->ie_urefs > 0);
 
-		if (msgt_name != MACH_MSG_TYPE_COPY_SEND) {
-			assert(IE_BITS_UREFS(bits) < MACH_PORT_UREFS_MAX-1);
-
-			entry->ie_bits = bits+1; /* increment urefs */
-		}
+		if (msgt_name != MACH_MSG_TYPE_COPY_SEND
+		    && !MACH_PORT_UREFS_TOPPED(entry->ie_urefs))
+			entry->ie_urefs++;
 
 		/*
 		 *	May as well convert the entry to a dead name.
@@ -1792,7 +1802,7 @@ ipc_right_copyin_two(
 	if ((bits & MACH_PORT_TYPE_SEND) == 0)
 		goto invalid_right;
 
-	urefs = IE_BITS_UREFS(bits);
+	urefs = entry->ie_urefs;
 	if (urefs < 2)
 		goto invalid_right;
 
@@ -1831,13 +1841,14 @@ ipc_right_copyin_two(
 			ip_reference(port);
 			entry->ie_object = IO_NULL;
 		}
-		entry->ie_bits = bits &~
-			(IE_BITS_UREFS_MASK|MACH_PORT_TYPE_SEND);
+		entry->ie_bits = bits &~ MACH_PORT_TYPE_SEND;
+		entry->ie_urefs = 0;
 	} else {
 		port->ip_srights += 2;
 		ip_reference(port);
 		ip_reference(port);
-		entry->ie_bits = bits-2; /* decrement urefs */
+		if (!MACH_PORT_UREFS_TOPPED(urefs))
+			entry->ie_urefs -= 2;
 	}
 	ip_unlock(port);
 
@@ -1900,14 +1911,15 @@ ipc_right_copyout(
 		/* transfer send-once right and ref to entry */
 		ip_unlock(port);
 
-		entry->ie_bits = bits | (MACH_PORT_TYPE_SEND_ONCE | 1);
+		entry->ie_bits = bits | MACH_PORT_TYPE_SEND_ONCE;
+		entry->ie_urefs = 1;
 		break;
 
 	    case MACH_MSG_TYPE_PORT_SEND:
 		assert(port->ip_srights > 0);
 
 		if (bits & MACH_PORT_TYPE_SEND) {
-			mach_port_urefs_t urefs = IE_BITS_UREFS(bits);
+			mach_port_urefs_t urefs = entry->ie_urefs;
 
 			assert(port->ip_srights > 1);
 			assert(urefs > 0);
@@ -1932,14 +1944,14 @@ ipc_right_copyout(
 			ip_unlock(port);
 		} else if (bits & MACH_PORT_TYPE_RECEIVE) {
 			assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_RECEIVE);
-			assert(IE_BITS_UREFS(bits) == 0);
+			assert(entry->ie_urefs == 0);
 
 			/* transfer send right to entry */
 			ip_release(port);
 			ip_unlock(port);
 		} else {
 			assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_NONE);
-			assert(IE_BITS_UREFS(bits) == 0);
+			assert(entry->ie_urefs == 0);
 
 			/* transfer send right and ref to entry */
 			ip_unlock(port);
@@ -1950,7 +1962,8 @@ ipc_right_copyout(
 			ipc_reverse_insert(space, (ipc_object_t) port, entry);
 		}
 
-		entry->ie_bits = (bits | MACH_PORT_TYPE_SEND) + 1;
+		entry->ie_bits = bits | MACH_PORT_TYPE_SEND;
+		entry->ie_urefs++;
 		break;
 
 	    case MACH_MSG_TYPE_PORT_RECEIVE: {
@@ -1973,7 +1986,7 @@ ipc_right_copyout(
 
 		if (bits & MACH_PORT_TYPE_SEND) {
 			assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_SEND);
-			assert(IE_BITS_UREFS(bits) > 0);
+			assert(entry->ie_urefs > 0);
 			assert(port->ip_srights > 0);
 
 			ip_release(port);
@@ -1984,7 +1997,7 @@ ipc_right_copyout(
 			ipc_reverse_remove(space, (ipc_object_t) port);
 		} else {
 			assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_NONE);
-			assert(IE_BITS_UREFS(bits) == 0);
+			assert(entry->ie_urefs == 0);
 
 			/* transfer ref to entry */
 			ip_unlock(port);
@@ -2077,6 +2090,7 @@ ipc_right_rename(
 	assert((nentry->ie_bits & IE_BITS_RIGHT_MASK) == 0);
 	nentry->ie_bits |= bits & IE_BITS_RIGHT_MASK;
 	nentry->ie_request = request;
+	nentry->ie_urefs = oentry->ie_urefs;
 	nentry->ie_object = object;
 
 	switch (IE_BITS_TYPE(bits)) {

@@ -702,7 +702,7 @@ ipc_kmsg_copyin_header(
 
 		/* optimized ipc_right_copyin */
 
-		assert(IE_BITS_UREFS(bits) > 0);
+		assert(entry->ie_urefs > 0);
 
 		dest_port = (ipc_port_t) entry->ie_object;
 		assert(dest_port != IP_NULL);
@@ -755,7 +755,7 @@ ipc_kmsg_copyin_header(
 		if (IE_BITS_TYPE (bits) != MACH_PORT_TYPE_SEND)
 			goto abort_request;
 
-		assert(IE_BITS_UREFS(bits) > 0);
+		assert(entry->ie_urefs > 0);
 
 		dest_port = (ipc_port_t) entry->ie_object;
 		assert(dest_port != IP_NULL);
@@ -845,7 +845,7 @@ ipc_kmsg_copyin_header(
 		/* optimized ipc_right_copyin */
 
 		assert(IE_BITS_TYPE(bits) == MACH_PORT_TYPE_SEND_ONCE);
-		assert(IE_BITS_UREFS(bits) == 1);
+		assert(entry->ie_urefs == 1);
 		assert((bits & IE_BITS_MAREQUEST) == 0);
 
 		if (entry->ie_request != 0)
@@ -1909,7 +1909,8 @@ ipc_kmsg_copyout_header(
 
 		/* optimized ipc_right_copyout */
 
-		entry->ie_bits = gen | (MACH_PORT_TYPE_SEND_ONCE | 1);
+		entry->ie_bits = gen | MACH_PORT_TYPE_SEND_ONCE;
+		entry->ie_urefs = 1;
 	    }
 
 		assert(MACH_PORT_NAME_VALID(reply_name));
@@ -2322,7 +2323,6 @@ ipc_kmsg_copyout_fast(ipc_space_t space, ipc_object_t object,
 {
 	ipc_port_t port = (ipc_port_t) object;
 	ipc_entry_t entry;
-	ipc_entry_bits_t bits;
 
 	ip_lock(port);
 	if (!ip_active(port) ||
@@ -2338,11 +2338,10 @@ ipc_kmsg_copyout_fast(ipc_space_t space, ipc_object_t object,
 	ip_unlock(port);
 
 	assert(entry->ie_bits & MACH_PORT_TYPE_SEND);
-	assert(IE_BITS_UREFS(entry->ie_bits) > 0);
-	assert(IE_BITS_UREFS(entry->ie_bits) < MACH_PORT_UREFS_MAX);
-	bits = entry->ie_bits + 1;
-	if (IE_BITS_UREFS(bits) < MACH_PORT_UREFS_MAX)
-		entry->ie_bits = bits;
+	assert(entry->ie_urefs > 0);
+	assert(entry->ie_urefs < MACH_PORT_UREFS_MAX);
+	if (entry->ie_urefs + 1 < MACH_PORT_UREFS_MAX)
+		entry->ie_urefs++;
 	return TRUE;
 }
 

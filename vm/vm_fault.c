@@ -908,12 +908,12 @@ vm_fault_return_t vm_fault_page(
 			 *
 			 *	XXXO If we know that only one map has
 			 *	access to this page, then we could
-			 *	avoid the pmap_page_protect() call.
+			 *	avoid the vm_page_protect() call.
 			 */
 
+			vm_page_protect(m, VM_PROT_NONE);
 			vm_page_lock_queues();
 			vm_page_deactivate(m);
-			pmap_page_protect(m->phys_addr, VM_PROT_NONE);
 			vm_page_unlock_queues();
 
 			/*
@@ -1071,18 +1071,24 @@ vm_fault_return_t vm_fault_page(
 			 *	pmaps use it.)
 			 */
 
-			vm_page_lock_queues();
-			pmap_page_protect(m->phys_addr, VM_PROT_NONE);
+			vm_page_protect(m, VM_PROT_NONE);
 			copy_m->dirty = TRUE;
-			vm_page_unlock_queues();
 
 			/*
-			 *	If there's a pager, then immediately
+			 *	If there's a pager which may have this page
+			 *	of the copy already, then immediately
 			 *	page out this page, using the "initialize"
 			 *	option.  Else, we use the copy.
 			 */
 
-		 	if (!copy_object->pager_created) {
+			if (!copy_object->pager_created
+#if	MACH_PAGEMAP
+			    || vm_external_state_get(
+				copy_object->existence_info,
+				copy_offset + copy_object->paging_offset) ==
+			       VM_EXTERNAL_STATE_ABSENT
+#endif	/* MACH_PAGEMAP */
+			    ) {
 				vm_page_lock_queues();
 				vm_page_activate(copy_m);
 				vm_page_unlock_queues();
@@ -1226,6 +1232,68 @@ vm_fault_return_t vm_fault_page(
 		return VM_FAULT_INTERRUPTED;
 
 #undef	RELEASE_PAGE
+}
+
+/*
+ *	vm_fault_take_wiring:
+ *
+ *	Wire a page which is going to be mapped at an address with the
+ *	wired mark.
+ *
+ *	In the map of a task, each mapping with this mark stands for one
+ *	wiring of the page which it maps, and there is no other wiring for
+ *	the map entry.  Whoever takes the mark or the mapping away gives
+ *	the wiring back: vm_fault_unwire, or vm_page_protect if the page is
+ *	replaced by a copy.  So unwiring never has to guess which page was
+ *	wired.  If the page is mapped here with the mark already, for
+ *	example because another thread was faster, the new mapping gets
+ *	the wiring of the old one.
+ *
+ *	The page must be busy, and its object must be locked.
+ */
+static void vm_fault_take_wiring(
+	pmap_t		pmap,
+	vm_offset_t	va,
+	vm_page_t	m)
+{
+	phys_addr_t	pa;
+
+	if (pmap != kernel_pmap &&
+	    pmap_unwire(pmap, &va, va + PAGE_SIZE, &pa)) {
+		assert(pa == m->phys_addr);
+		return;
+	}
+
+	vm_page_lock_queues();
+	vm_page_wire(m);
+	vm_page_unlock_queues();
+}
+
+/*
+ *	vm_fault_leave_wiring:
+ *
+ *	A page is going to be mapped at an address without the wired mark.
+ *	If it is mapped there with the mark already, give the wiring back.
+ *	This happens after an entry could not be wired: a page fault which
+ *	began before that may still have entered its page with the mark.
+ *
+ *	The page must be busy, and its object must be locked.
+ */
+static void vm_fault_leave_wiring(
+	pmap_t		pmap,
+	vm_offset_t	va,
+	vm_page_t	m)
+{
+	phys_addr_t	pa;
+
+	if (pmap == kernel_pmap ||
+	    !pmap_unwire(pmap, &va, va + PAGE_SIZE, &pa))
+		return;
+
+	assert(pa == m->phys_addr);
+	vm_page_lock_queues();
+	vm_page_unwire(m);
+	vm_page_unlock_queues();
 }
 
 /*
@@ -1482,6 +1550,17 @@ kern_return_t vm_fault(
 	MACRO_END
 
 	/*
+	 *	A copy of the object that is made while it is unlocked
+	 *	below takes away the permission to write, but that may
+	 *	be entered into the physical map only after that.
+	 */
+
+	if (prot & VM_PROT_WRITE) {
+		m->writing = TRUE;
+		m->object->write_mapped = TRUE;
+	}
+
+	/*
 	 *	We must verify that the maps have not changed
 	 *	since our last lookup.
 	 *
@@ -1524,9 +1603,15 @@ kern_return_t vm_fault(
 	}
 
 	/*
-	 *	It's critically important that a wired-down page be faulted
-	 *	only once in each map for which it is wired.
+	 *	The wiring has to be there before the mapping which
+	 *	stands for it.  Pages in the kernel's maps are only
+	 *	wired when that is asked for.
 	 */
+
+	if (!wired)
+		vm_fault_leave_wiring(map->pmap, vaddr, m);
+	else if (change_wiring || map->pmap != kernel_pmap)
+		vm_fault_take_wiring(map->pmap, vaddr, m);
 
 	vm_object_unlock(m->object);
 
@@ -1548,9 +1633,7 @@ kern_return_t vm_fault(
 	vm_object_lock(m->object);
 	vm_page_lock_queues();
 	if (change_wiring) {
-		if (wired)
-			vm_page_wire(m);
-		else
+		if (!wired)
 			vm_page_unwire(m);
 	} else {
 		/*
@@ -1593,6 +1676,68 @@ kern_return_t vm_fault(
 }
 
 /*
+ *	vm_fault_unwire_next:
+ *
+ *	Find the first mapping from *VA on, but before END, which has the
+ *	wired mark, in an entry of a task's map.  Take the mark away and
+ *	give back the wiring which it stands for.  Return whether there was
+ *	one, and its address in *VA.
+ */
+static boolean_t vm_fault_unwire_next(
+	pmap_t		pmap,
+	vm_map_entry_t	entry,
+	vm_offset_t	*va,
+	vm_offset_t	end)
+{
+	vm_object_t	object, shadow;
+	vm_offset_t	offset;
+	vm_page_t	m;
+	phys_addr_t	pa;
+
+	/*
+	 *	The page is in the object of the entry, or in one which
+	 *	that object shadows.  It stays in this chain while its
+	 *	first object is locked, and then each next one, so take
+	 *	the mark away under this lock.
+	 */
+
+	object = entry->object.vm_object;
+	vm_object_lock(object);
+
+	if (!pmap_unwire(pmap, va, end, &pa)) {
+		vm_object_unlock(object);
+		return FALSE;
+	}
+
+	offset = entry->offset + (*va - entry->vme_start);
+
+	for (;;) {
+		m = vm_page_lookup(object, offset);
+		if (m != VM_PAGE_NULL && m->phys_addr == pa)
+			break;
+
+		shadow = object->shadow;
+		assert(shadow != VM_OBJECT_NULL);
+		offset += object->shadow_offset;
+		vm_object_lock(shadow);
+		vm_object_unlock(object);
+		object = shadow;
+	}
+
+	vm_page_lock_queues();
+	vm_page_unwire(m);
+	vm_page_unlock_queues();
+
+	/*
+	 *	Somebody may wait until the page is not wired any more.
+	 */
+	PAGE_WAKEUP(m);
+	vm_object_unlock(object);
+
+	return TRUE;
+}
+
+/*
  *	vm_fault_unwire_range:
  *
  *	Unwire the pages of an entry between two addresses, which must both
@@ -1614,6 +1759,23 @@ static void vm_fault_unwire_range(
 
 	object = (entry->is_sub_map)
 			? VM_OBJECT_NULL : entry->object.vm_object;
+
+	if (pmap != kernel_pmap) {
+		/*
+		 *	The mappings know which pages are wired.  There
+		 *	may be none now, or others than those which the
+		 *	entry was wired with.
+		 */
+		if (object == VM_OBJECT_NULL || pmap_wired_count(pmap) == 0)
+			return;
+
+		for (va = start;
+		     vm_fault_unwire_next(pmap, entry, &va, end);
+		     va += PAGE_SIZE)
+			continue;
+
+		return;
+	}
 
 	/*
 	 *	Since the pages are wired down, we must be able to
@@ -1704,7 +1866,13 @@ kern_return_t vm_fault_wire(
 			kr = vm_fault(map, va, VM_PROT_NONE, TRUE,
 				      FALSE, vm_fault_no_continuation);
 		if (kr != KERN_SUCCESS) {
-			vm_fault_unwire_range(map, entry, entry->vme_start, va);
+			/*
+			 *	Other threads of a task may have wired
+			 *	pages behind this one with a page fault.
+			 */
+			vm_fault_unwire_range(map, entry, entry->vme_start,
+					      pmap == kernel_pmap
+					      ? va : end_addr);
 			pmap_pageable(pmap, entry->vme_start, end_addr, TRUE);
 			return kr;
 		}
@@ -1768,16 +1936,6 @@ kern_return_t vm_fault_wire_fast(
 /*
  *	Recovery actions
  */
-
-#undef	RELEASE_PAGE
-#define RELEASE_PAGE(m)					\
-MACRO_BEGIN						\
-	PAGE_WAKEUP_DONE(m);				\
-	vm_page_lock_queues();				\
-	vm_page_unwire(m);				\
-	vm_page_unlock_queues();			\
-MACRO_END
-
 
 #undef	UNLOCK_THINGS
 #define UNLOCK_THINGS					\
@@ -1852,13 +2010,11 @@ MACRO_END
 	}
 
 	/*
-	 *	Wire the page down now.  All bail outs beyond this
-	 *	point must unwire the page.
+	 *	Give up if the page is being written and there's a copy object
 	 */
-
-	vm_page_lock_queues();
-	vm_page_wire(m);
-	vm_page_unlock_queues();
+	if ((object->copy != VM_OBJECT_NULL) && (prot & VM_PROT_WRITE)) {
+		GIVE_UP;
+	}
 
 	/*
 	 *	Mark page busy for other threads.
@@ -1868,18 +2024,19 @@ MACRO_END
 	assert(!m->absent);
 
 	/*
-	 *	Give up if the page is being written and there's a copy object
+	 *	Wire the page down now.
 	 */
-	if ((object->copy != VM_OBJECT_NULL) && (prot & VM_PROT_WRITE)) {
-		RELEASE_PAGE(m);
-		GIVE_UP;
-	}
+	vm_fault_take_wiring(map->pmap, va, m);
 
 	/*
 	 *	Put this page into the physical map.
 	 *	We have to unlock the object because pmap_enter
-	 *	may cause other faults.
+	 *	may cause other faults.  A copy may be made meanwhile.
 	 */
+	if (prot & VM_PROT_WRITE) {
+		m->writing = TRUE;
+		object->write_mapped = TRUE;
+	}
 	vm_object_unlock(object);
 
 	PMAP_ENTER(map->pmap, va, m, prot, TRUE);
@@ -1922,6 +2079,57 @@ static void vm_fault_copy_cleanup(
 }
 
 /*
+ *	Routine:	vm_fault_copy_source_in_memory
+ *	Purpose:
+ *		Whether the source page of a copy is in memory and not
+ *		busy: look in its object, and in the objects below it
+ *		while the fault would not ask this object's pager, under
+ *		their locks.
+ *	Results:
+ *		TRUE if the page was found and is not busy or absent.
+ */
+
+static boolean_t vm_fault_copy_source_in_memory(
+	vm_object_t	src_object,
+	vm_offset_t	src_offset)
+{
+	vm_object_t	object;
+	vm_offset_t	offset;
+	vm_page_t	m;
+	boolean_t	in_memory;
+
+	object = src_object;
+	offset = src_offset;
+	vm_object_lock(object);
+	for (;;) {
+		m = vm_page_lookup(object, offset);
+		if (m != VM_PAGE_NULL
+		    || object->shadow == VM_OBJECT_NULL)
+			break;
+		if (object->pager_created
+#if	MACH_PAGEMAP
+		    && vm_external_state_get(object->existence_info,
+				offset + object->paging_offset)
+		       != VM_EXTERNAL_STATE_ABSENT
+#endif	/* MACH_PAGEMAP */
+		    )
+			break;
+		offset += object->shadow_offset;
+		{
+			vm_object_t	next = object->shadow;
+
+			vm_object_lock(next);
+			vm_object_unlock(object);
+			object = next;
+		}
+	}
+	in_memory = (m != VM_PAGE_NULL
+		     && !m->busy && !m->absent);
+	vm_object_unlock(object);
+	return in_memory;
+}
+
+/*
  *	Routine:	vm_fault_copy
  *
  *	Purpose:
@@ -1931,6 +2139,13 @@ static void vm_fault_copy_cleanup(
  *		Before actually copying a page, the version associated with
  *		the destination address map wil be verified.
  *
+ *		The destination's page is taken before the source's page,
+ *		so that nothing is held while this call waits for the
+ *		destination's page; a source's page which is not in memory
+ *		is faulted in and given up again before that.  The waits
+ *		for a page can be interrupted: the thread can be suspended
+ *		where it waits, or aborted.
+ *
  *	In/out conditions:
  *		The caller must hold a reference, but not a lock, to
  *		each of the source and destination objects and to the
@@ -1938,10 +2153,11 @@ static void vm_fault_copy_cleanup(
  *
  *	Results:
  *		Returns KERN_SUCCESS if no errors were encountered in
- *		reading or writing the data.  Returns KERN_INTERRUPTED if
- *		the operation was interrupted (only possible if the
- *		"interruptible" argument is asserted).  Other return values
- *		indicate a permanent error in copying the data.
+ *		reading or writing the data.  Returns KERN_ABORTED if the
+ *		operation was interrupted while it waited for a page: the
+ *		pages before that point have been copied, and the call can
+ *		be made again for the rest.  Other return values indicate
+ *		a permanent error in copying the data.
  *
  *		The actual amount of data copied will be returned in the
  *		"copy_size" argument.  In the event that the destination map
@@ -1955,8 +2171,7 @@ kern_return_t	vm_fault_copy(
 	vm_object_t	dst_object,
 	vm_offset_t	dst_offset,
 	vm_map_t	dst_map,
-	vm_map_version_t *dst_version,
-	boolean_t	interruptible)
+	vm_map_version_t *dst_version)
 {
 	vm_page_t		result_page;
 	vm_prot_t		prot;
@@ -1980,6 +2195,116 @@ kern_return_t	vm_fault_copy(
 	amount_done = 0;
 	do { /* while (amount_done != *src_size) */
 
+	    /*
+	     *	Both are the same page of the same object: there is
+	     *	nothing to copy.  Going on would wait for the page
+	     *	which this copy keeps busy itself.
+	     *
+	     *	If the source's page is not in memory, bring it in now
+	     *	and give it up again, before the destination's page is
+	     *	taken: this wait can be long (a pager), and nothing may
+	     *	be held while the thread waits.  The copy below then
+	     *	finds the page in memory, unless it went in between.
+	     */
+
+	    if (src_object != VM_OBJECT_NULL
+		&& src_object == dst_object
+		&& src_offset == dst_offset) {
+		amount_done += PAGE_SIZE;
+		src_offset += PAGE_SIZE;
+		dst_offset += PAGE_SIZE;
+		continue;
+	    }
+
+	    if (src_object != VM_OBJECT_NULL) {
+		if (!vm_fault_copy_source_in_memory(src_object, src_offset)) {
+		    vm_fault_return_t result;
+
+		    vm_object_lock(src_object);
+		    for (;;) {
+			vm_object_paging_begin(src_object);
+			prot = VM_PROT_READ;
+			result = vm_fault_page(src_object, src_offset,
+					VM_PROT_READ, FALSE, TRUE,
+					&prot, &result_page, &src_top_page,
+					FALSE, (void (*)()) 0);
+			if (result == VM_FAULT_SUCCESS)
+				break;
+			switch (result) {
+				case VM_FAULT_RETRY:
+					vm_object_lock(src_object);
+					continue;
+				case VM_FAULT_INTERRUPTED:
+					RETURN(KERN_ABORTED);
+				case VM_FAULT_MEMORY_SHORTAGE:
+					VM_PAGE_WAIT((void (*)()) 0);
+					vm_object_lock(src_object);
+					continue;
+				case VM_FAULT_FICTITIOUS_SHORTAGE:
+					vm_page_more_fictitious();
+					vm_object_lock(src_object);
+					continue;
+				case VM_FAULT_MEMORY_ERROR:
+					return(KERN_MEMORY_ERROR);
+			}
+		    }
+		    vm_object_unlock(result_page->object);
+		    vm_fault_copy_cleanup(result_page, src_top_page);
+		}
+	    }
+
+	    RetryDestinationFault: ;
+
+		prot = VM_PROT_WRITE;
+
+		vm_object_lock(dst_object);
+		vm_object_paging_begin(dst_object);
+
+		switch (vm_fault_page(dst_object, dst_offset, VM_PROT_WRITE,
+				FALSE, TRUE,
+				&prot, &result_page, &dst_top_page,
+				FALSE, (void (*)()) 0)) {
+
+			case VM_FAULT_SUCCESS:
+				break;
+			case VM_FAULT_RETRY:
+				goto RetryDestinationFault;
+			case VM_FAULT_INTERRUPTED:
+				RETURN(KERN_ABORTED);
+			case VM_FAULT_MEMORY_SHORTAGE:
+				VM_PAGE_WAIT((void (*)()) 0);
+				goto RetryDestinationFault;
+			case VM_FAULT_FICTITIOUS_SHORTAGE:
+				vm_page_more_fictitious();
+				goto RetryDestinationFault;
+			case VM_FAULT_MEMORY_ERROR:
+				return(KERN_MEMORY_ERROR);
+		}
+		assert ((prot & VM_PROT_WRITE) != VM_PROT_NONE);
+
+		dst_page = result_page;
+
+		old_copy_object = dst_page->object->copy;
+
+		vm_object_unlock(dst_page->object);
+
+		/*
+		 *	The destination's page is held and busy now: the
+		 *	source's page must not be busy or absent, or the
+		 *	copy would wait for it while keeping the destination
+		 *	busy.  Give the destination's page up and begin this
+		 *	page again at the top, where nothing is held.  Of
+		 *	two copies of pages of one object which cross
+		 *	each other, the one that took its destination second
+		 *	finds the other's source busy and gives way.
+		 */
+
+		if (src_object != VM_OBJECT_NULL
+		    && !vm_fault_copy_source_in_memory(src_object, src_offset)) {
+			vm_fault_copy_cleanup(dst_page, dst_top_page);
+			continue;
+		}
+
 	    RetrySourceFault: ;
 
 		if (src_object == VM_OBJECT_NULL) {
@@ -1989,6 +2314,7 @@ kern_return_t	vm_fault_copy(
 			 */
 
 			src_page = VM_PAGE_NULL;
+			src_top_page = VM_PAGE_NULL;
 		} else {
 			prot = VM_PROT_READ;
 
@@ -1996,16 +2322,20 @@ kern_return_t	vm_fault_copy(
 			vm_object_paging_begin(src_object);
 
 			switch (vm_fault_page(src_object, src_offset,
-					VM_PROT_READ, FALSE, interruptible,
+					VM_PROT_READ, FALSE, TRUE,
 					&prot, &result_page, &src_top_page,
 					FALSE, (void (*)()) 0)) {
 
 				case VM_FAULT_SUCCESS:
 					break;
 				case VM_FAULT_RETRY:
-					goto RetrySourceFault;
+					vm_fault_copy_cleanup(dst_page,
+							      dst_top_page);
+					continue;
 				case VM_FAULT_INTERRUPTED:
-					RETURN(MACH_SEND_INTERRUPTED);
+					vm_fault_copy_cleanup(dst_page,
+							      dst_top_page);
+					RETURN(KERN_ABORTED);
 				case VM_FAULT_MEMORY_SHORTAGE:
 					VM_PAGE_WAIT((void (*)()) 0);
 					goto RetrySourceFault;
@@ -2013,6 +2343,8 @@ kern_return_t	vm_fault_copy(
 					vm_page_more_fictitious();
 					goto RetrySourceFault;
 				case VM_FAULT_MEMORY_ERROR:
+					vm_fault_copy_cleanup(dst_page,
+							      dst_top_page);
 					return(KERN_MEMORY_ERROR);
 			}
 
@@ -2025,47 +2357,6 @@ kern_return_t	vm_fault_copy(
 
 			vm_object_unlock(src_page->object);
 		}
-
-	    RetryDestinationFault: ;
-
-		prot = VM_PROT_WRITE;
-
-		vm_object_lock(dst_object);
-		vm_object_paging_begin(dst_object);
-
-		switch (vm_fault_page(dst_object, dst_offset, VM_PROT_WRITE,
-				FALSE, FALSE /* interruptible */,
-				&prot, &result_page, &dst_top_page,
-				FALSE, (void (*)()) 0)) {
-
-			case VM_FAULT_SUCCESS:
-				break;
-			case VM_FAULT_RETRY:
-				goto RetryDestinationFault;
-			case VM_FAULT_INTERRUPTED:
-				if (src_page != VM_PAGE_NULL)
-					vm_fault_copy_cleanup(src_page,
-							      src_top_page);
-				RETURN(MACH_SEND_INTERRUPTED);
-			case VM_FAULT_MEMORY_SHORTAGE:
-				VM_PAGE_WAIT((void (*)()) 0);
-				goto RetryDestinationFault;
-			case VM_FAULT_FICTITIOUS_SHORTAGE:
-				vm_page_more_fictitious();
-				goto RetryDestinationFault;
-			case VM_FAULT_MEMORY_ERROR:
-				if (src_page != VM_PAGE_NULL)
-					vm_fault_copy_cleanup(src_page,
-							      src_top_page);
-				return(KERN_MEMORY_ERROR);
-		}
-		assert ((prot & VM_PROT_WRITE) != VM_PROT_NONE);
-
-		dst_page = result_page;
-
-		old_copy_object = dst_page->object->copy;
-
-		vm_object_unlock(dst_page->object);
 
 		if (!vm_map_verify(dst_map, dst_version)) {
 

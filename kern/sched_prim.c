@@ -216,13 +216,27 @@ static void thread_timeout(
 void thread_set_timeout(
 	int	t)	/* timeout interval in ticks */
 {
+	thread_set_timeout_until(t, 0);
+}
+
+/*
+ *	thread_set_timeout_until:
+ *
+ *	As thread_set_timeout, but the time to wait is over at DEADLINE,
+ *	which comes from timeout_deadline.
+ */
+
+void thread_set_timeout_until(
+	int		t,
+	uint64_t	deadline)
+{
 	thread_t	thread = current_thread();
 	spl_t 		s;
 
 	s = splsched();
 	thread_lock(thread);
 	if ((thread->state & TH_WAIT) != 0) {
-		set_timeout(&thread->timer, t);
+		set_timeout_until(&thread->timer, t, deadline);
 	}
 	thread_unlock(thread);
 	splx(s);
@@ -237,9 +251,11 @@ void thread_timeout_setup(
 	thread->timer.fcn = thread_timeout;
 	thread->timer.param = thread;
 	thread->timer.set = 0;
+	thread->timer.running = 0;
 	thread->depress_timer.fcn = (void (*)(void*))thread_depress_timeout;
 	thread->depress_timer.param = thread;
 	thread->depress_timer.set = 0;
+	thread->depress_timer.running = 0;
 }
 
 /*
@@ -706,6 +722,7 @@ boolean_t thread_invoke(
 		     *	switch to its timer.
 		     */
 		    ast_context(new_thread, cpu_number());
+		    thread_charge(old_thread);
 		    timer_switch(&new_thread->system_timer);
 
 		    stack_handoff(old_thread, new_thread);
@@ -838,6 +855,7 @@ boolean_t thread_invoke(
 	 *	Set up ast context of new thread and switch to its timer.
 	 */
 	ast_context(new_thread, cpu_number());
+	thread_charge(old_thread);
 	timer_switch(&new_thread->system_timer);
 
 	/*
@@ -1137,13 +1155,35 @@ void compute_my_priority(
 void recompute_priorities(void *param)
 {
 	sched_tick++;		/* age usage one more time */
-	set_timeout(&recompute_priorities_timer, hz);
+	/* set_timeout adds a tick.  */
+	set_timeout(&recompute_priorities_timer, hz / SCHED_TICKS - 1);
 	/*
 	 *	Wakeup scheduler thread.
 	 */
 	if (sched_thread_id != THREAD_NULL) {
 		clear_wait(sched_thread_id, THREAD_AWAKENED, FALSE);
 	}
+}
+
+/*
+ *	Return USAGE aged TICKS times, at least once: 5/8 ** TICKS of it,
+ *	which the two shifts in the wait_shift array approximate, or nothing
+ *	after more than 30.
+ */
+static unsigned int aged_usage(
+	unsigned int	usage,
+	unsigned int	ticks)
+{
+	shift_t		shiftp;
+
+	if (ticks > 30)
+		return 0;
+
+	shiftp = &wait_shift[ticks];
+	if (shiftp->shift2 > 0)
+		return (usage >> shiftp->shift1) + (usage >> shiftp->shift2);
+	else
+		return (usage >> shiftp->shift1) - (usage >> -(shiftp->shift2));
 }
 
 /*
@@ -1157,49 +1197,31 @@ void recompute_priorities(void *param)
 void update_priority(
 	thread_t	thread)
 {
-	unsigned int	ticks;
-	shift_t		shiftp;
+	unsigned int	stamp = thread->sched_stamp;
+	unsigned int	ticks, seconds;
 	int		temp_pri;
 
-	ticks = sched_tick - thread->sched_stamp;
+	ticks = sched_tick - stamp;
 
 	assert(ticks != 0);
 
 	/*
-	 *	If asleep for more than 30 seconds forget all
-	 *	cpu_usage, else catch up on missed aging.
-	 *	5/8 ** n is approximated by the two shifts
-	 *	in the wait_shift array.
+	 *	Catch up on missed aging.  sched_usage, which makes the
+	 *	priority, is aged with every sched_tick.  cpu_usage, which
+	 *	thread_info tells, is aged once a second and until then does
+	 *	not get what the thread has used since.
 	 */
 	thread->sched_stamp += ticks;
+	seconds = thread->sched_stamp / SCHED_TICKS - stamp / SCHED_TICKS;
 	thread_timer_delta(thread);
-	if (ticks >  30) {
-		thread->cpu_usage = 0;
-		thread->sched_usage = 0;
-	}
-	else {
-		thread->cpu_usage += thread->cpu_delta;
-		thread->sched_usage += thread->sched_delta;
-		shiftp = &wait_shift[ticks];
-		if (shiftp->shift2 > 0) {
-		    thread->cpu_usage =
-			(thread->cpu_usage >> shiftp->shift1) +
-			(thread->cpu_usage >> shiftp->shift2);
-		    thread->sched_usage =
-			(thread->sched_usage >> shiftp->shift1) +
-			(thread->sched_usage >> shiftp->shift2);
-		}
-		else {
-		    thread->cpu_usage =
-			(thread->cpu_usage >> shiftp->shift1) -
-			(thread->cpu_usage >> -(shiftp->shift2));
-		    thread->sched_usage =
-			(thread->sched_usage >> shiftp->shift1) -
-			(thread->sched_usage >> -(shiftp->shift2));
-		}
-	}
-	thread->cpu_delta = 0;
+	thread->sched_usage = aged_usage(thread->sched_usage
+					 + thread->sched_delta, ticks);
 	thread->sched_delta = 0;
+	if (seconds != 0) {
+		thread->cpu_usage = aged_usage(thread->cpu_usage
+					       + thread->cpu_delta, seconds);
+		thread->cpu_delta = 0;
+	}
 	/*
 	 *	Recompute priority if appropriate.
 	 */
@@ -1264,6 +1286,25 @@ static inline unsigned int runq_index (int pri) {
 	    runq_unlock(rq);						\
 	MACRO_END
 #endif	/* DEBUG */
+#if	NCPUS > 1
+/*
+ *	PROCESSOR was idle and has just been given a thread.
+ */
+static void wake_idle_processor(processor_t processor)
+{
+	if (processor == current_processor())
+		return;
+
+	/*
+	 *	Either this sees that the processor is looking, or the
+	 *	processor sees the thread when it has stopped looking.
+	 */
+	__sync_synchronize();
+	if (!processor->looking)
+		cause_ast_check(processor);
+}
+#endif	/* NCPUS > 1 */
+
 /*
  *	thread_setrun:
  *
@@ -1321,8 +1362,7 @@ void thread_setrun(
 			    processor->state = PROCESSOR_DISPATCHING;
 			    pset_idle_unlock();
 			    processor_unlock(processor);
-			    if (processor != current_processor())
-				cause_ast_check(processor);
+			    wake_idle_processor(processor);
 		            return;
 		    }
 		    pset_idle_unlock();
@@ -1352,8 +1392,7 @@ dispatch:
 		    processor->next_thread = th;
 		    processor->state = PROCESSOR_DISPATCHING;
 		    pset_idle_unlock();
-		    if (processor != current_processor())
-			cause_ast_check(processor);
+		    wake_idle_processor(processor);
 		    return;
 		}
 		pset_idle_unlock();
@@ -1408,8 +1447,7 @@ dispatch:
 		    processor->state = PROCESSOR_DISPATCHING;
 		    pset_idle_unlock();
 		    processor_unlock(processor);
-		    if (processor != current_processor())
-			cause_ast_check(processor);
+		    wake_idle_processor(processor);
 		    return;
 		}
 		pset_idle_unlock();
@@ -1750,6 +1788,38 @@ boolean_t idle_has_work(int mycpu)
 		|| (need_ast[mycpu] & ~AST_SCHEDULING) != 0;
 }
 
+#if	NCPUS > 1 && POWER_SAVE
+/*
+ *	How often to look before the processor halts: some 40 to 100
+ *	microseconds, by how long the processor relaxes each time.
+ */
+#define IDLE_LOOKS	2000
+
+/*
+ *	When threads on two processors take turns, the next one to run here
+ *	often comes within microseconds.  To wake up a halted processor takes
+ *	longer than that, most of all in a virtual machine, where it leaves
+ *	the guest several times on either side.
+ */
+static boolean_t idle_look_for_work(int mycpu)
+{
+	processor_t	processor = current_processor();
+	int		i;
+
+	/* Alone, only an interrupt can bring work, and that ends the halt.  */
+	if (smp_get_numcpus() < 2)
+		return FALSE;
+
+	processor->looking = TRUE;
+	for (i = 0; i < IDLE_LOOKS && !idle_has_work(mycpu); i++)
+		machine_relax();
+	processor->looking = FALSE;
+	__sync_synchronize();
+
+	return i < IDLE_LOOKS;
+}
+#endif	/* NCPUS > 1 && POWER_SAVE */
+
 static void __attribute__((noreturn)) idle_thread_continue(void)
 {
 	processor_t myprocessor;
@@ -1767,6 +1837,10 @@ static void __attribute__((noreturn)) idle_thread_continue(void)
 	lcount = (volatile int *) &myprocessor->runq.count;
 
 	while (TRUE) {
+#if	NCPUS > 1 && POWER_SAVE
+		boolean_t	looked = FALSE;
+#endif	/* NCPUS > 1 && POWER_SAVE */
+
 #ifdef	MARK_CPU_IDLE
 		MARK_CPU_IDLE(mycpu);
 #endif	/* MARK_CPU_IDLE */
@@ -1800,6 +1874,14 @@ static void __attribute__((noreturn)) idle_thread_continue(void)
 			 * to conserve power.
 			 */
 #if	POWER_SAVE
+#if	NCPUS > 1
+			/* Not again after a clock tick, it brings no work.  */
+			if (!looked) {
+				looked = TRUE;
+				if (idle_look_for_work(mycpu))
+					continue;
+			}
+#endif	/* NCPUS > 1 */
 			machine_idle(mycpu);
 #endif /* POWER_SAVE */
 		}
@@ -1954,16 +2036,23 @@ void idle_thread(void)
  */
 static void sched_thread_continue(void)
 {
+    static unsigned int	last_mach_factor;
+
     while (TRUE) {
-	(void) compute_mach_factor();
+	/*
+	 *	The load averages are made for one sample a second.
+	 */
+	if (sched_tick - last_mach_factor >= SCHED_TICKS) {
+		last_mach_factor = sched_tick;
+		(void) compute_mach_factor();
+	}
 
 	/*
-	 *	Check for stuck threads.  This can't be done off of
-	 *	the callout queue because it requires operations that
-	 *	can't be used from interrupt level.
+	 *	Age the threads which wait for a processor.  This can't be
+	 *	done off of the callout queue because it requires operations
+	 *	that can't be used from interrupt level.
 	 */
-	if (sched_tick & 1)
-	    	do_thread_scan();
+	do_thread_scan();
 
 	assert_wait((event_t) 0, FALSE);
 	counter(c_sched_thread_block++);
@@ -1986,12 +2075,12 @@ void sched_thread(void)
     /*NOTREACHED*/
 }
 
-#define	MAX_STUCK_THREADS	16
+#define	MAX_STUCK_THREADS	128
 
 /*
  *	do_thread_scan: scan for stuck threads.  A thread is stuck if
  *	it is runnable but its priority is so low that it has not
- *	run for several seconds.  Its priority should be higher, but
+ *	run since the last sched_tick.  Its priority should be higher, but
  *	won't be until it runs and calls update_priority.  The scanner
  *	finds these threads and does the updates.
  *
@@ -2058,7 +2147,7 @@ do_runq_scan(
 		    thread_t next = (thread_t) queue_next(&thread->links);
 
 		    if (thread_has_to_run(thread) &&
-			sched_tick - thread->sched_stamp > 1) {
+			sched_tick != thread->sched_stamp) {
 			    /*
 			     *	Stuck, save its id for later.
 			     */
@@ -2136,12 +2225,13 @@ void do_thread_scan(void)
 	    }
 
 	    /*
-	     *	Ok, we now have a collection of candidates -- fix them.
+	     *	Ok, we now have a collection of candidates -- fix them, the
+	     *	first one first: those with equal priorities keep their turns.
 	     */
 
-	    while (stuck_count > 0) {
-		thread = stuck_threads[--stuck_count];
-		stuck_threads[stuck_count] = THREAD_NULL;
+	    for (i = 0; i < stuck_count; i++) {
+		thread = stuck_threads[i];
+		stuck_threads[i] = THREAD_NULL;
 		need_wakeup = FALSE;
 		s = splsched();
 		thread_lock(thread);
@@ -2176,6 +2266,7 @@ void do_thread_scan(void)
 			thread_wakeup(TH_EV_WAKE_ACTIVE(thread));
 		splx(s);
 	    }
+	    stuck_count = 0;
 	} while (restart_needed);
 }
 

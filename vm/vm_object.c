@@ -290,6 +290,7 @@ void vm_object_bootstrap(void)
 		/* ignored if temporary, will be reset before
 		 * permanent object becomes ready */
 	vm_object_template.use_shared_copy = FALSE;
+	vm_object_template.write_mapped = FALSE;
 	vm_object_template.shadowed = FALSE;
 
 	vm_object_template.absent_count = 0;
@@ -299,7 +300,9 @@ void vm_object_bootstrap(void)
 	vm_object_template.used_for_pageout = FALSE;
 	vm_object_template.can_persist = FALSE;
 	vm_object_template.cached = FALSE;
+	vm_object_template.mapped_once = FALSE;
 	vm_object_template.internal = TRUE;
+	vm_object_template.default_managed = FALSE;
 	vm_object_template.temporary = TRUE;
 	vm_object_template.alive = TRUE;
 	vm_object_template.lock_in_progress = FALSE;
@@ -423,6 +426,26 @@ void vm_object_reference(
 	vm_object_lock(object);
 	assert(object->ref_count > 0);
 	object->ref_count++;
+	object->mapped_once = FALSE;
+	vm_object_unlock(object);
+}
+
+/*
+ *	vm_object_reference_clip:
+ *
+ *	Take the reference for the second of the two entries left by
+ *	clipping a map entry.  They map disjoint parts of the object,
+ *	so mapped_once stays as it is.
+ */
+void vm_object_reference_clip(
+	vm_object_t	object)
+{
+	if (object == VM_OBJECT_NULL)
+		return;
+
+	vm_object_lock(object);
+	assert(object->ref_count > 0);
+	object->ref_count++;
 	vm_object_unlock(object);
 }
 
@@ -521,19 +544,37 @@ void vm_object_deallocate(
 }
 
 /*
+ *	Tell whether the pager of OBJECT has its port in SPACE.
+ *
+ *	The object must be locked, but not the port: it may be moved just now.
+ */
+boolean_t vm_object_is_served_by(
+	vm_object_t	object,
+	ipc_space_t	space)
+{
+	return space != IS_NULL
+		&& object->pager != IP_NULL
+		&& object->pager->ip_receiver == space;
+}
+
+/*
  *	Tell whether nobody can need what OBJECT holds.
  *
  *	The default pager keeps a memory object only as long as somebody has
  *	a right to it.  When that is just the kernel, for this object, nobody
  *	can map it again.
  *
+ *	A task which is terminated because memory is used up will not store
+ *	anything any more.
+ *
  *	The object must be locked.
  */
 static boolean_t vm_object_is_unreachable(
 	vm_object_t	object)
 {
-	return memory_manager_default_port(object->pager)
-		&& ipc_port_only_send(object->pager);
+	return (memory_manager_default_port(object->pager)
+		&& ipc_port_only_send(object->pager))
+		|| vm_object_is_served_by(object, vm_pageout_oom_space);
 }
 
 /*
@@ -962,8 +1003,7 @@ void vm_object_pmap_protect(
 			(p->offset < end)) {
 			if ((pmap == PMAP_NULL) ||
 			    vm_object_pmap_protect_by_page) {
-			    pmap_page_protect(p->phys_addr,
-					      prot & ~p->page_lock);
+			    vm_page_protect(p, prot & ~p->page_lock);
 			} else {
 			    vm_offset_t	start =
 					pmap_start +
@@ -1036,7 +1076,7 @@ void vm_object_pmap_remove(
 		if (!p->fictitious &&
 		    (start <= p->offset) &&
 		    (p->offset < end))
-			pmap_page_protect(p->phys_addr, VM_PROT_NONE);
+			vm_page_protect(p, VM_PROT_NONE);
 	     }
 
 	     if (object->shadow == VM_OBJECT_NULL)
@@ -1313,6 +1353,7 @@ boolean_t vm_object_copy_temporary(
 		assert(object->ref_count > 0);
 		object->ref_count++;
 		object->shadowed = TRUE;
+		object->mapped_once = FALSE;
 		vm_object_unlock(object);
 
 		/*
@@ -1395,6 +1436,7 @@ static kern_return_t vm_object_copy_call(
 
 	assert(src_object->ref_count > 0);
 	src_object->ref_count++;
+	src_object->mapped_once = FALSE;
 	vm_object_paging_begin(src_object);
 	vm_object_unlock(src_object);
 
@@ -1430,7 +1472,7 @@ static kern_return_t vm_object_copy_call(
 		(p->offset < src_end) &&
 		!(p->page_lock & VM_PROT_WRITE)) {
 		p->page_lock |= VM_PROT_WRITE;
-		pmap_page_protect(p->phys_addr, VM_PROT_ALL & ~p->page_lock);
+		vm_page_protect(p, VM_PROT_ALL & ~p->page_lock);
 	    }
 	}
 
@@ -1514,6 +1556,8 @@ vm_object_t vm_object_copy_delayed(
 	vm_object_t	new_copy;
 	vm_object_t	old_copy;
 	vm_page_t	p;
+	vm_page_t	new_page;
+	boolean_t	writing;
 
 	/*
 	 *	The user-level memory manager wants to see
@@ -1566,6 +1610,7 @@ vm_object_t vm_object_copy_delayed(
 	 *	though we may not need it later.
 	 */
 
+ Restart:
 	new_copy = vm_object_allocate(src_object->size);
 
 	vm_object_lock(src_object);
@@ -1620,7 +1665,75 @@ vm_object_t vm_object_copy_delayed(
 
 		assert((old_copy->shadow == src_object) &&
 		    (old_copy->shadow_offset == (vm_offset_t) 0));
+	}
 
+	/*
+	 *	Mark all pages of the existing object copy-on-write.
+	 *	This object may have a shadow chain below it, but
+	 *	those pages will already be marked copy-on-write.
+	 *
+	 *	There is nothing to do if no page was mapped for writing
+	 *	since this was done last.  A file is read in many small
+	 *	copies, and all of it may be in memory.
+	 */
+
+	writing = FALSE;
+	if (src_object->write_mapped) {
+	    src_object->write_mapped = FALSE;
+	    queue_iterate(&src_object->memq, p, vm_page_t, listq) {
+		if (!p->fictitious)
+			vm_page_protect(p, VM_PROT_ALL & ~VM_PROT_WRITE &
+					   ~p->page_lock);
+		if (p->writing)
+			writing = TRUE;
+
+		/*
+		 *	Somebody may be about to map a busy page.
+		 */
+		if (p->busy)
+			src_object->write_mapped = TRUE;
+	    }
+	}
+
+	/*
+	 *	That does not stop someone who is just mapping a page
+	 *	for writing, and does not hold the lock.  Nobody would
+	 *	push such a page to the new copy-object later, so give
+	 *	it one of its own now.
+	 */
+
+	if (writing) {
+	    vm_object_lock(new_copy);
+	    queue_iterate(&src_object->memq, p, vm_page_t, listq) {
+		if (!p->writing)
+			continue;
+
+		new_page = vm_page_alloc(new_copy, p->offset);
+		if (new_page == VM_PAGE_NULL) {
+			/*
+			 *	Nobody knows the new copy-object yet.
+			 */
+			vm_object_unlock(new_copy);
+			if (old_copy != VM_OBJECT_NULL)
+				vm_object_unlock(old_copy);
+			vm_object_unlock(src_object);
+			vm_object_deallocate(new_copy);
+
+			VM_PAGE_WAIT((void (*)()) 0);
+			goto Restart;
+		}
+
+		vm_page_copy(p, new_page);
+		new_page->dirty = TRUE;
+		vm_page_lock_queues();
+		vm_page_activate(new_page);
+		vm_page_unlock_queues();
+		PAGE_WAKEUP_DONE(new_page);
+	    }
+	    vm_object_unlock(new_copy);
+	}
+
+	if (old_copy != VM_OBJECT_NULL) {
 		/*
 		 *	Make the old copy-object shadow the new one.
 		 *	It will receive no more pages from the original
@@ -1650,20 +1763,8 @@ vm_object_t vm_object_copy_delayed(
 		vm_object_unlock(old_copy);	/* done with old_copy */
 	assert(src_object->ref_count > 0);
 	src_object->ref_count++;
+	src_object->mapped_once = FALSE;
 	src_object->copy = new_copy;
-
-	/*
-	 *	Mark all pages of the existing object copy-on-write.
-	 *	This object may have a shadow chain below it, but
-	 *	those pages will already be marked copy-on-write.
-	 */
-
-	queue_iterate(&src_object->memq, p, vm_page_t, listq) {
-	    if (!p->fictitious)
-		pmap_page_protect(p->phys_addr, 
-				  (VM_PROT_ALL & ~VM_PROT_WRITE &
-				   ~p->page_lock));
-	}
 
 	vm_object_unlock(src_object);
 	
@@ -1811,6 +1912,12 @@ void vm_object_shadow(
 	 *	count.
 	 */
 	result->shadow = source;
+	result->mapped_once = TRUE;
+	if (source != VM_OBJECT_NULL) {
+		vm_object_lock(source);
+		source->mapped_once = FALSE;
+		vm_object_unlock(source);
+	}
 	
 	/*
 	 *	Store the offset into the source object,
@@ -2248,6 +2355,8 @@ restart:
 			/* the object is external and not temporary */
 			object->internal = FALSE;
 			object->temporary = FALSE;
+			object->default_managed =
+				memory_manager_default_port(pager);
 
 			assert(object->resident_page_count == 0);
 			vm_object_external_count++;
@@ -2626,6 +2735,9 @@ void vm_object_collapse(
 				}
 			}
 
+			if (backing_object->write_mapped)
+				object->write_mapped = TRUE;
+
 			/*
 			 *	Move the pager from backing_object to object.
 			 *
@@ -2834,10 +2946,11 @@ void vm_object_collapse(
 unsigned int vm_object_page_remove_lookup = 0;
 unsigned int vm_object_page_remove_iterate = 0;
 
-void vm_object_page_remove(
+static void vm_object_page_remove_range(
 	vm_object_t	object,
 	vm_offset_t	start,
-	vm_offset_t	end)
+	vm_offset_t	end,
+	boolean_t	keep_busy)
 {
 	vm_page_t	p, next;
 
@@ -2854,7 +2967,7 @@ void vm_object_page_remove(
 
 		for (; start < end; start += PAGE_SIZE) {
 			p = vm_page_lookup(object, start);
-			if (p != VM_PAGE_NULL) {
+			if (p != VM_PAGE_NULL && !(keep_busy && p->busy)) {
 				if (!p->fictitious)
 					pmap_page_protect(p->phys_addr,
 							  VM_PROT_NONE);
@@ -2867,7 +2980,8 @@ void vm_object_page_remove(
 		p = (vm_page_t) queue_first(&object->memq);
 		while (!queue_end(&object->memq, (queue_entry_t) p)) {
 			next = (vm_page_t) queue_next(&p->listq);
-			if ((start <= p->offset) && (p->offset < end)) {
+			if ((start <= p->offset) && (p->offset < end) &&
+			    !(keep_busy && p->busy)) {
 				if (!p->fictitious)
 				    pmap_page_protect(p->phys_addr,
 						      VM_PROT_NONE);
@@ -2876,6 +2990,26 @@ void vm_object_page_remove(
 			p = next;
 		}
 	}
+}
+
+void vm_object_page_remove(
+	vm_object_t	object,
+	vm_offset_t	start,
+	vm_offset_t	end)
+{
+	vm_object_page_remove_range(object, start, end, FALSE);
+}
+
+/*
+ *	The same, but leaving busy pages alone: for an object which
+ *	others refer to, somebody may be working on such a page.
+ */
+void vm_object_page_remove_idle(
+	vm_object_t	object,
+	vm_offset_t	start,
+	vm_offset_t	end)
+{
+	vm_object_page_remove_range(object, start, end, TRUE);
 }
 
 /*
@@ -3038,7 +3172,7 @@ vm_object_t	vm_object_request_object(
  *	Routine:	vm_object_name
  *	Purpose:
  *		Returns a naked send right to the "name" port associated
- *		with this object.
+ *		with this object, or IP_NULL if it is anonymous memory.
  */
 ipc_port_t	vm_object_name(
 	vm_object_t	object)
@@ -3055,6 +3189,15 @@ ipc_port_t	vm_object_name(
 		vm_object_lock(new_object);
 		vm_object_unlock(object);
 		object = new_object;
+	}
+
+	/*
+	 *	Anonymous memory has no name: it would get one only once
+	 *	some of it was paged out, and a caller could not tell why.
+	 */
+	if (object->internal) {
+		vm_object_unlock(object);
+		return IP_NULL;
 	}
 
 	p = object->pager_name;

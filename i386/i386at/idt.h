@@ -46,6 +46,13 @@
 /* I/O permission bitmap updates */
 #define CALL_IO_PERM_UPDATE 0xfc
 
+/* Timeouts which end between two ticks: the local timer of the master
+ * processor, or another processor which has set an earlier one */
+#define CALL_TIMEOUT_CHECK 0xfd
+
+/* Errors found by the local APIC */
+#define CALL_APIC_ERROR 0xfe
+
 #include <i386/idt-gen.h>
 
 #ifndef __ASSEMBLER__

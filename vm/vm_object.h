@@ -134,6 +134,11 @@ struct vm_object {
 						 * therefore, managed by the
 						 * default memory manger)
 						 */
+	/* boolean_t */		default_managed:1,/* External, but the default memory
+						 * manager has made the memory object
+						 * for somebody else (a tmpfs) and
+						 * stores the data.
+						 */
 	/* boolean_t */		temporary:1,	/* Permanent objects may be changed
 						 * externally by the memory manager,
 						 * and changes made in memory must
@@ -154,7 +159,33 @@ struct vm_object {
 						 * delayed) copy on write */
 	/* boolean_t */		shadowed: 1,	/* Shadow may exist */
 
-	/* boolean_t */		cached: 1;	/* Object is cached */
+	/* boolean_t */		cached: 1,	/* Object is cached */
+	/* boolean_t */		mapped_once:1;	/* No page is seen through two
+						 * mappings: the map entries
+						 * of the object map disjoint
+						 * parts of it, and nothing else
+						 * maps, shadows or copies it.
+						 * The part of an entry which
+						 * was written after a copy can
+						 * have a shadow object.
+						 * Set for new anonymous and
+						 * shadow objects, kept when an
+						 * entry is clipped, cleared by
+						 * vm_object_reference and
+						 * wherever else a second
+						 * mapping, a copy or a shadow
+						 * appears.  A reference held
+						 * only during an operation may
+						 * leave it set if its holder,
+						 * while the object is unlocked,
+						 * uses no page of it which it
+						 * has not made busy.
+						 */
+	boolean_t		write_mapped;	/* May a page be mapped for
+						 * writing?  PMAP_ENTER sets it
+						 * without the lock, so it is
+						 * not one of the bits above.
+						 */
 	queue_chain_t		cached_list;	/* Attachment point for the list
 						 * of objects cached as a result
 						 * of their can_persist value
@@ -169,6 +200,13 @@ extern
 vm_object_t	kernel_object;		/* the single kernel object */
 
 /*
+ *	Whether the data of an object is stored by somebody else than the
+ *	default memory manager, such as the server of a file.
+ */
+#define vm_object_stored_elsewhere(object)				\
+	(!(object)->internal && !(object)->default_managed)
+
+/*
  *	Declare procedures that operate on VM objects.
  */
 
@@ -178,6 +216,7 @@ extern void		vm_object_collect(vm_object_t);
 extern void		vm_object_terminate(vm_object_t);
 extern vm_object_t	vm_object_allocate(vm_size_t);
 extern void		vm_object_reference(vm_object_t);
+extern void		vm_object_reference_clip(vm_object_t);
 extern void		vm_object_deallocate(vm_object_t);
 extern void		vm_object_pmap_protect(
 	vm_object_t	object,
@@ -194,12 +233,17 @@ extern void		vm_object_page_remove(
 	vm_object_t	object,
 	vm_offset_t	start,
 	vm_offset_t	end);
+extern void		vm_object_page_remove_idle(
+	vm_object_t	object,
+	vm_offset_t	start,
+	vm_offset_t	end);
 extern void		vm_object_shadow(
 	vm_object_t	*object,	/* in/out */
 	vm_offset_t	*offset,	/* in/out */
 	vm_size_t	length);
 extern void		vm_object_collapse(vm_object_t);
 extern vm_object_t	vm_object_lookup(struct ipc_port *);
+extern boolean_t	vm_object_is_served_by(vm_object_t, ipc_space_t);
 extern vm_object_t	vm_object_lookup_name(struct ipc_port *);
 extern struct ipc_port	*vm_object_name(vm_object_t);
 extern void		vm_object_remove(vm_object_t);
@@ -402,6 +446,7 @@ extern int	vm_object_external_pages;
 static inline int
 vm_object_reference_locked (vm_object_t obj)
 {
+  obj->mapped_once = FALSE;
   return (++obj->ref_count);
 }
 

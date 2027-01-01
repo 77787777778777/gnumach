@@ -43,6 +43,7 @@
 #include <mach/mig_errors.h>
 #include <mach/notify.h>
 #include <kern/ipc_kobject.h>
+#include <kern/task.h>
 #include <ipc/ipc_object.h>
 #include <ipc/ipc_kmsg.h>
 #include <ipc/ipc_port.h>
@@ -59,6 +60,7 @@
 #include <kern/mach4.server.h>
 #include <kern/gnumach.server.h>
 #include <kern/experimental.server.h>
+#include <kern/hurdkit.server.h>
 
 #if MACH_DEBUG
 #include <kern/mach_debug.server.h>
@@ -174,6 +176,7 @@ ipc_kobject_server(ipc_kmsg_t request)
 	 || (routine = mach4_server_routine(&request->ikm_header)) != 0
 	 || (routine = gnumach_server_routine(&request->ikm_header)) != 0
 	 || (routine = experimental_server_routine(&request->ikm_header)) != 0
+	 || (routine = hurdkit_server_routine(&request->ikm_header)) != 0
 #if	MACH_MACHINE_ROUTINES
 	 || (routine = MACHINE_SERVER_ROUTINE(&request->ikm_header)) != 0
 #endif	/* MACH_MACHINE_ROUTINES */
@@ -250,6 +253,7 @@ ipc_kobject_server(ipc_kmsg_t request)
 
 		request->ikm_header.msgh_local_port = MACH_PORT_NULL;
 		ipc_kmsg_destroy(request);
+		task_call_failed();
 	}
 
 	if (kr == MIG_NO_REPLY) {

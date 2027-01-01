@@ -3189,7 +3189,9 @@ written, @code{KERN_INVALID_ADDRESS} if an invalid or non-allocated
 address was specified or there was not @var{data_count} bytes of
 allocated memory starting at @var{address} and
 @code{KERN_PROTECTION_FAILURE} if the address region in the target task
-is protected against writing.
+is protected against writing, and @code{KERN_ABORTED} if the operation
+was interrupted while it waited for a page.  In that case what was written
+until then stays, and the call can be made again for the rest.
 @end deftypefun
 
 @deftypefun kern_return_t vm_copy (@w{vm_task_t @var{target_task}}, @w{vm_address_t @var{source_address}}, @w{vm_size_t @var{count}}, @w{vm_offset_t @var{dest_address}})
@@ -3209,7 +3211,10 @@ The function returns @code{KERN_SUCCESS} if the memory was successfully
 written, @code{KERN_INVALID_ADDRESS} if an invalid or non-allocated
 address was specified or there was insufficient memory allocated at one
 of the addresses and @code{KERN_PROTECTION_FAILURE} if the destination
-region was not writable or the source region was not readable.
+region was not writable or the source region was not readable, and
+@code{KERN_ABORTED} if the operation was interrupted while it waited for
+a page.  In that case what was copied until then stays, and the call can be
+made again for the rest.
 @end deftypefun
 
 
@@ -3232,8 +3237,8 @@ The @var{size} returned is the size of the located region in bytes.
 region.  @var{inheritance} is the inheritance attribute for this region.
 @var{shared} tells if the region is shared or not.  The port
 @var{object_name} identifies the memory object associated with this
-region, and @var{offset} is the offset into the pager object that this
-region begins at.
+region; it is @code{MACH_PORT_NULL} for anonymous memory.  @var{offset}
+is the offset into the pager object that this region begins at.
 @c XXX cross ref pager_init
 
 The function returns @code{KERN_SUCCESS} if the memory region was
@@ -4182,6 +4187,27 @@ As output, it is the old default memory manager's port.
 The function returns @code{KERN_SUCCESS} if the new memory manager is
 installed, and @code{KERN_INVALID_ARGUMENT} if this task does not have
 the privileges required for this call.
+@end deftypefun
+
+@deftypefun kern_return_t vm_default_memory_manager_room (@w{host_priv_t @var{host_priv}}, @w{boolean_t @var{has_room}})
+The default memory manager calls @code{vm_default_memory_manager_room} to
+tell the kernel whether it has room for more pages.  While it has none,
+the kernel keeps those pages in memory for which the default memory
+manager would need room.  It still sends back a changed page if it knows
+that the default memory manager has an older copy.  If there is not enough
+memory then, the kernel terminates the task which uses the most of it,
+except those which are essential (@code{task_set_essential}).
+
+A new default memory manager is expected to have room until it says
+otherwise.  Some pages may already be on their way when the kernel hears
+that there is no more room, so the default memory manager should keep back
+a little for them.
+
+This is one of the calls in @file{mach/hurdkit.defs}, for which the C
+library has no stubs.  A program makes its own from that file.
+
+The function returns @code{KERN_SUCCESS}, or @code{KERN_INVALID_HOST} if
+@var{host_priv} is not the privileged host port.
 @end deftypefun
 
 @deftypefun kern_return_t memory_object_create (@w{memory_object_t @var{old_memory_object}}, @w{memory_object_t @var{new_memory_object}}, @w{vm_size_t @var{new_object_size}}, @w{memory_object_control_t @var{new_control}}, @w{memory_object_name_t @var{new_name}}, @w{vm_size_t @var{new_page_size}})

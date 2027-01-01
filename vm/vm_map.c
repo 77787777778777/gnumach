@@ -1358,7 +1358,7 @@ void _vm_map_clip_start(
 	if (entry->is_sub_map)
 	 	vm_map_reference(new_entry->object.sub_map);
 	else
-		vm_object_reference(new_entry->object.vm_object);
+		vm_object_reference_clip(new_entry->object.vm_object);
 }
 
 /*
@@ -1408,7 +1408,7 @@ void _vm_map_clip_end(
 	if (entry->is_sub_map)
 	 	vm_map_reference(new_entry->object.sub_map);
 	else
-		vm_object_reference(new_entry->object.vm_object);
+		vm_object_reference_clip(new_entry->object.vm_object);
 }
 
 /*
@@ -1515,6 +1515,41 @@ vm_map_entry_reset_wired(vm_map_t map, vm_map_entry_t entry)
 }
 
 /*
+ *	vm_map_entry_release_wirings:
+ *
+ *	Give back the wirings of an entry of a task's map, before all its
+ *	mappings are removed.  Each mapping with the wired mark stands for
+ *	one: see vm_fault_take_wiring.  There may be some even if the entry
+ *	is not wired, see vm_fault_leave_wiring.
+ *
+ *	The entries of the kernel's maps are left alone, and those of
+ *	projected buffers, whose pages are wired for the kernel.
+ */
+static void
+vm_map_entry_release_wirings(vm_map_t map, vm_map_entry_t entry)
+{
+	if (vm_map_pmap(map) != kernel_pmap && entry->projected_on == 0)
+		vm_fault_unwire(map, entry);
+}
+
+/*
+ *	vm_map_entry_pmap_protect:
+ *
+ *	Restrict the access which the mappings of an entry allow.
+ */
+static void
+vm_map_entry_pmap_protect(vm_map_t map, vm_map_entry_t entry, vm_prot_t prot)
+{
+	/*
+	 *	pmap_protect removes the mappings in these cases.
+	 */
+	if (((prot & VM_PROT_READ) == 0) || ((prot & ~VM_PROT_ALL) != 0))
+		vm_map_entry_release_wirings(map, entry);
+
+	pmap_protect(vm_map_pmap(map), entry->vme_start, entry->vme_end, prot);
+}
+
+/*
  *	vm_map_entry_finish_wiring: correct an entry whose wiring failed
  *
  *	vm_map_pageable_scan marks such an entry with wired_access VM_PROT_NONE
@@ -1528,6 +1563,152 @@ static void vm_map_entry_finish_wiring(vm_map_t map, vm_map_entry_t entry)
 {
 	if ((entry->wired_count == 1) && (entry->wired_access == VM_PROT_NONE))
 		vm_map_entry_reset_wired(map, entry);
+}
+
+/*
+ *	Limits of vm_map_entry_sole_user: it gives up on objects which have
+ *	more references than this, and on each side after so many entries in
+ *	a row which do not use the object.
+ */
+#define VM_MAP_USERS_MAX	512
+#define VM_MAP_OTHERS_MAX	8
+
+/*
+ *	Tell whether the entries around ENTRY, in the same map, hold all
+ *	other references to OBJECT, and each of them uses a part of its own.
+ *	ENTRY itself has one reference, for the pages from OFFSET on.
+ *
+ *	An entry can also use the object through a shadow object, which it
+ *	got when it was written after a copy had been made.  The shadow
+ *	object has one reference to the part which the entry had then,
+ *	however many entries that has become since.
+ *
+ *	The map must be locked for writing, so its entries keep their
+ *	references.  The object must be locked: nobody can take it out of a
+ *	shadow chain, or change its reference count, without that.
+ */
+static boolean_t vm_map_entry_sole_user(
+	vm_map_t	map,
+	vm_map_entry_t	entry,
+	vm_object_t	object,
+	vm_offset_t	offset,
+	vm_size_t	size)
+{
+	unsigned int	refs = object->ref_count - 1;
+	boolean_t	forward;
+
+	if (refs > VM_MAP_USERS_MAX)
+		return FALSE;
+
+	for (forward = FALSE; forward <= TRUE; forward++) {
+	    vm_map_entry_t	other = entry;
+	    vm_object_t		last = VM_OBJECT_NULL;
+	    vm_offset_t		start = offset, end = offset + size;
+	    unsigned int	others = 0;
+
+	    while (refs > 0 && others < VM_MAP_OTHERS_MAX) {
+		vm_object_t	used;
+		vm_offset_t	other_start;
+		vm_size_t	other_size;
+
+		other = forward ? other->vme_next : other->vme_prev;
+		if (other == vm_map_to_entry(map))
+			break;
+
+		others++;
+		if (other->is_sub_map || other->is_shared)
+			continue;
+
+		used = other->object.vm_object;
+		if (used == VM_OBJECT_NULL)
+			continue;
+
+		if (used == object) {
+			other_start = other->offset;
+			other_size = other->vme_end - other->vme_start;
+		} else if (used->shadow == object) {
+			other_start = used->shadow_offset;
+			other_size = used->size;
+		} else
+			continue;
+
+		others = 0;
+		if (used != object && used == last)
+			continue;
+		last = used;
+
+		if (forward ? other_start < end
+			    : other_start + other_size > start)
+			return FALSE;
+		start = other_start;
+		end = other_start + other_size;
+		refs--;
+	    }
+	}
+
+	return refs == 0;
+}
+
+/*
+ *	Tell whether nobody else sees the pages of a copy-on-write entry any
+ *	more, because the copy which was made of it is gone.
+ *
+ *	The map must be locked for writing.
+ */
+static boolean_t vm_map_entry_copy_is_gone(
+	vm_map_t	map,
+	vm_map_entry_t	entry)
+{
+	vm_object_t	object = entry->object.vm_object;
+	vm_object_t	shadow;
+	boolean_t	gone;
+
+	vm_object_lock(object);
+	gone = object->internal &&
+	       !object->use_shared_copy &&
+	       object->copy == VM_OBJECT_NULL;
+
+	/*
+	 *	As long as a copy object has no pages, it can be used for
+	 *	another copy at any time (see vm_object_copy_delayed), so
+	 *	nobody may write to it.
+	 */
+	shadow = object->shadow;
+	if (gone && shadow != VM_OBJECT_NULL) {
+		vm_object_lock(shadow);
+		gone = shadow->copy != object;
+		vm_object_unlock(shadow);
+	}
+
+	if (gone && !object->mapped_once) {
+		gone = vm_map_entry_sole_user(map, entry, object,
+				entry->offset,
+				entry->vme_end - entry->vme_start);
+		object->mapped_once = gone;
+	}
+	vm_object_unlock(object);
+
+	return gone;
+}
+
+/*
+ *	Make a copy-on-write entry ready to be written.  It gets a new object
+ *	in front of the old one, for the pages which are written from now on.
+ *	If nobody else sees the old pages any more, it keeps them instead.
+ *
+ *	The map must be locked for writing.
+ */
+static void vm_map_entry_shadow(
+	vm_map_t	map,
+	vm_map_entry_t	entry)
+{
+	if (!vm_map_entry_copy_is_gone(map, entry))
+		vm_object_shadow(&entry->object.vm_object,
+				 &entry->offset,
+				 (vm_size_t)(entry->vme_end
+					     - entry->vme_start));
+
+	entry->needs_copy = FALSE;
 }
 
 /*
@@ -1643,19 +1824,15 @@ static kern_return_t vm_map_pageable_scan(
 			 *	object for a zero-fill region.
 			 */
 			if (entry->needs_copy &&
-			    ((entry->protection & VM_PROT_WRITE) != 0)) {
-				vm_object_shadow(&entry->object.vm_object,
-						 &entry->offset,
-						 (vm_size_t)(entry->vme_end
-							     - entry->vme_start));
-				entry->needs_copy = FALSE;
-			}
+			    ((entry->protection & VM_PROT_WRITE) != 0))
+				vm_map_entry_shadow(map, entry);
 
 			if (entry->object.vm_object == VM_OBJECT_NULL) {
 				entry->object.vm_object =
 					vm_object_allocate(
 						(vm_size_t)(entry->vme_end
 							    - entry->vme_start));
+				entry->object.vm_object->mapped_once = TRUE;
 				entry->offset = (vm_offset_t)0;
 			}
 		}
@@ -1749,10 +1926,9 @@ static kern_return_t vm_map_pageable_scan(
 	 * A second scan would need the map's write lock, which this read lock
 	 * excludes, so no other thread changes these counters meanwhile.  A
 	 * thread which faults takes wired_count only to decide whether to
-	 * wire the page it maps (vm_map_lookup); what keeps a wired page
-	 * resident is the page's own wire count, and the wired mark in the
-	 * page table only keeps pmap_collect from freeing that page table
-	 * and counts statistics (i386/intel/pmap.c).
+	 * wire the page it maps (vm_map_lookup).  If it did so before this,
+	 * its page stays wired until the mapping is removed: the wired mark in
+	 * the page table says so.
 	 */
 
 	if (vm_map_pmap(map) == kernel_pmap) {
@@ -1897,9 +2073,8 @@ kern_return_t vm_map_protect(
 		 */
 
 		if (current->protection != old_prot) {
-			pmap_protect(map->pmap, current->vme_start,
-					current->vme_end,
-					current->protection);
+			vm_map_entry_pmap_protect(map, current,
+						  current->protection);
 		}
 
 		next = current->vme_next;
@@ -2185,6 +2360,97 @@ vm_map_pageable_all(struct vm_map *map, vm_wire_t flags)
 }
 
 /*
+ *	Release the physical pages of [offset, offset + size) of an object,
+ *	if they are seen only through the given entry, which goes.  The object
+ *	must be locked.
+ */
+static void vm_map_entry_release_range(
+	vm_map_t	map,
+	vm_map_entry_t	entry,
+	vm_object_t	object,
+	vm_offset_t	offset,
+	vm_size_t	size)
+{
+	if (object->pager_created || object->paging_in_progress != 0)
+		return;
+
+	/*
+	 *	Each large message with memory of the task and each fork
+	 *	makes a copy, and most copies are gone soon.  See whether
+	 *	the pages are seen only once again.
+	 */
+	if (!object->mapped_once &&
+	    object->internal &&
+	    object->shadow == VM_OBJECT_NULL &&
+	    object->copy == VM_OBJECT_NULL &&
+	    object->ref_count > 1)
+		object->mapped_once = vm_map_entry_sole_user(map, entry,
+						object, offset, size);
+
+	if (object->mapped_once)
+		vm_object_page_remove_idle(object, offset, offset + size);
+}
+
+/*
+ *	Release the physical pages of [offset, offset + size) of an unshared
+ *	private anonymous object that a map entry of it no longer refers to.
+ *	The caller must already have removed the pmap entries pointing at them.
+ */
+static void vm_map_entry_release_pages(
+	vm_map_t	map,
+	vm_map_entry_t	entry,
+	vm_object_t	object,
+	vm_offset_t	offset,
+	vm_size_t	size)
+{
+	vm_object_t	shadow;
+
+	if (object == VM_OBJECT_NULL || entry->is_shared)
+		return;
+
+	/*
+	 *	If this object has no pager and the other
+	 *	references map other parts of it, nobody else
+	 *	can see the pages of this entry, and we can
+	 *	release them now.  A fault or a pageout in
+	 *	progress holds busy pages, and another may be
+	 *	using a page.
+	 *
+	 *	This is never done to a copy object.  Without
+	 *	pages it would look as if the original had not
+	 *	changed since the copy was made, and
+	 *	vm_object_copy_delayed could still use it for
+	 *	another copy.
+	 */
+	vm_object_lock(object);
+
+	/*
+	 *	A copy which was written has its new pages in an object
+	 *	above the one with the old pages.  When nobody else has the
+	 *	old ones any more, take them into this object.
+	 */
+	if (object->shadow != VM_OBJECT_NULL &&
+	    object->shadow->ref_count == 1)
+		vm_object_collapse(object);
+
+	vm_map_entry_release_range(map, entry, object, offset, size);
+
+	/*
+	 *	If the object goes together with this entry, the old pages
+	 *	behind it are not seen through it any more either.
+	 */
+	shadow = object->shadow;
+	if (object->ref_count == 1 && shadow != VM_OBJECT_NULL) {
+		vm_object_lock(shadow);
+		vm_map_entry_release_range(map, entry, shadow,
+					   object->shadow_offset,
+					   object->size);
+		vm_object_unlock(shadow);
+	}
+	vm_object_unlock(object);
+}
+
+/*
  *	vm_map_entry_delete:	[ internal use only ]
  *
  *	Deallocate the given entry from the target map.
@@ -2227,7 +2493,8 @@ void vm_map_entry_delete(
 	    if (entry->wired_count != 0) {
 		vm_map_entry_reset_wired(map, entry);
 		vm_fault_unwire(map, entry);
-	    }
+	    } else
+		vm_map_entry_release_wirings(map, entry);
 
 	    /*
 	     *	If the object is shared, we must remove
@@ -2246,16 +2513,9 @@ void vm_map_entry_delete(
 				 entry->offset,
 				 entry->offset + size);
 	    } else {
-		/*
-		 *	The pages are released below, together with
-		 *	the object, when our reference is the last
-		 *	one.  That must not happen earlier: a copy
-		 *	object without pages looks as if the original
-		 *	had not changed since the copy was made, and
-		 *	vm_object_copy_delayed could still use it for
-		 *	another copy.
-		 */
 		pmap_remove(map->pmap, s, e);
+		vm_map_entry_release_pages(map, entry, object,
+					   entry->offset, size);
 	    }
         }
 
@@ -2398,6 +2658,68 @@ kern_return_t vm_map_remove(
 	vm_map_unlock(map);
 
 	return(result);
+}
+
+/*
+ *	Routine:	vm_map_memory_size
+ *	Purpose:
+ *		Return how many bytes of memory the objects of a map have
+ *		which are internal, or whose pager has its port in SPACE.
+ *		Of those which others have as well, only a part counts.  Page
+ *		faults in progress do not count as others.
+ *
+ *		For a moment it can be far too little.  A page fault that has
+ *		just ended still has its reference.  And if somebody else is
+ *		changing the map, this is what the physical map has: mappings
+ *		are removed when memory gets short.
+ *
+ *		This function does not block.
+ */
+vm_size_t vm_map_memory_size(vm_map_t map, ipc_space_t space)
+{
+	vm_map_entry_t	entry;
+	vm_object_t	object, shadow;
+	vm_size_t	size, sharers;
+
+	if (!lock_try_read(&map->lock))
+		return ptoa(pmap_resident_count(map->pmap));
+
+	size = 0;
+	for (entry = vm_map_first_entry(map);
+	     entry != vm_map_to_entry(map);
+	     entry = entry->vme_next) {
+		if (entry->is_sub_map ||
+		    entry->object.vm_object == VM_OBJECT_NULL)
+			continue;
+
+		object = entry->object.vm_object;
+		vm_object_lock(object);
+		sharers = 1;
+		if (object->ref_count > object->paging_in_progress)
+			sharers = object->ref_count
+				  - object->paging_in_progress;
+
+		for (;;) {
+			if (object->internal ||
+			    vm_object_is_served_by(object, space))
+				size += ptoa(object->resident_page_count)
+					/ sharers;
+
+			shadow = object->shadow;
+			if (shadow == VM_OBJECT_NULL || sharers > 1000)
+				break;
+
+			vm_object_lock(shadow);
+			vm_object_unlock(object);
+			object = shadow;
+			sharers *= object->ref_count;
+		}
+
+		vm_object_unlock(object);
+	}
+
+	vm_map_unlock_read(map);
+	return size;
 }
 
 
@@ -2664,34 +2986,21 @@ vm_map_copy_t		*copy_result)	/* OUT */
  *		memory management interface currently does not
  *		provide any optimizations.
  *
- *		Once a page of permanent memory has been overwritten,
- *		it is impossible to interrupt this function; otherwise,
- *		the call would be neither atomic nor location-independent.
- *		The kernel-state portion of a user thread must be
- *		interruptible.
- *
- *		It may be expensive to forward all requests that might
- *		overwrite permanent memory (vm_write, vm_copy) to
- *		uninterruptible kernel threads.  This routine may be
- *		called by interruptible threads; however, success is
- *		not guaranteed -- if the request cannot be performed
- *		atomically and interruptibly, an error indication is
- *		returned.
+ *		While a page of permanent memory is copied, the copy waits
+ *		for that page in a way that can be interrupted; the thread
+ *		can be suspended where it waits, or aborted.  If the copy
+ *		is interrupted, the pages before that point have been
+ *		overwritten; the caller can repeat the call for the rest.
  */
 kern_return_t vm_map_copy_overwrite(
 	vm_map_t	dst_map,
 	vm_offset_t	dst_addr,
-	vm_map_copy_t	copy,
-	boolean_t	interruptible)
+	vm_map_copy_t	copy)
 {
 	vm_size_t	size;
 	vm_offset_t	start;
 	vm_map_entry_t	tmp_entry;
 	vm_map_entry_t	entry;
-
-	boolean_t	contains_permanent_objects = FALSE;
-
-	interruptible = FALSE;	/* XXX */
 
 	/*
 	 *	Check for null copy object.
@@ -2771,26 +3080,8 @@ start_pass_1:
 		}
 
 
-		/*
-		 *	Check for permanent objects in the destination.
-		 */
-
-		if ((entry->object.vm_object != VM_OBJECT_NULL) &&
-			   !entry->object.vm_object->temporary)
-			contains_permanent_objects = TRUE;
-
 		size -= sub_size;
 		entry = next;
-	}
-
-	/*
-	 *	If there are permanent objects in the destination, then
-	 *	the copy cannot be interrupted.
-	 */
-
-	if (interruptible && contains_permanent_objects) {
-		vm_map_unlock(dst_map);
-		return(KERN_FAILURE);	/* XXX */
 	}
 
 	/*
@@ -2895,6 +3186,8 @@ start_pass_1:
 			vm_object_t	old_object = entry->object.vm_object;
 			vm_offset_t	old_offset = entry->offset;
 
+			vm_map_entry_release_wirings(dst_map, entry);
+
 			entry->object = copy_entry->object;
 			entry->offset = copy_entry->offset;
 			entry->needs_copy = copy_entry->needs_copy;
@@ -2910,6 +3203,10 @@ start_pass_1:
 				dst_map->pmap,
 				tmp_entry->vme_start,
 				VM_PROT_NONE);
+
+			if (old_object != VM_OBJECT_NULL)
+				vm_map_entry_release_pages(dst_map,
+					entry, old_object, old_offset, size);
 
 			vm_object_deallocate(old_object);
 
@@ -2953,8 +3250,7 @@ start_pass_1:
 					dst_object,
 					dst_offset,
 					dst_map,
-					&version,
-					FALSE /* XXX interruptible */ );
+					&version);
 
 			/*
 			 *	Release the object reference
@@ -4130,7 +4426,8 @@ static kern_return_t	vm_map_copyin_page_list_cont(
  *	This is a variant of vm_map_copyin that copies in a list of pages.
  *	If steal_pages is TRUE, the pages are only in the returned list.
  *	If steal_pages is FALSE, the pages are busy and still in their
- *	objects.  A continuation may be returned if not all the pages fit:
+ *	objects, or all of them are copies when one had to be brought in.
+ *	A continuation may be returned if not all the pages fit:
  *	the recipient of this copy_result must be prepared to deal with it.
  */
 
@@ -4154,18 +4451,13 @@ kern_return_t vm_map_copyin_page_list(
 	vm_map_copy_t	copy;		/* Resulting copy */
 	kern_return_t	result = KERN_SUCCESS;
 	boolean_t	need_map_lookup;
+	boolean_t	copied = FALSE;
         vm_map_copyin_args_t	cont_args;
 
 	/*
 	 * 	If steal_pages is FALSE, this leaves busy pages in
 	 *	the object.  A continuation must be used if src_destroy
 	 *	is true in this case (!steal_pages && src_destroy).
-	 *
-	 * XXX	Still have a more general problem of what happens
-	 * XXX	if the same page occurs twice in a list.  Deadlock
-	 * XXX	can happen if vm_fault_page was called.  A
-	 * XXX	possible solution is to use a continuation if vm_fault_page
-	 * XXX	is called and we cross a map entry boundary.
 	 */
 
 	/*
@@ -4307,7 +4599,13 @@ make_continuation:
 			    copy->cpy_cont = vm_map_copyin_page_list_cont;
 
 			    src_end = src_start;
-			    vm_map_clip_end(src_map, src_entry, src_end);
+			    /*
+			     *	If the list ended with the entry before, there
+			     *	is nothing to clip.  It would leave an empty
+			     *	entry in the map.
+			     */
+			    if (src_end > src_entry->vme_start)
+				vm_map_clip_end(src_map, src_entry, src_end);
 			    break;
 			}
 
@@ -4350,7 +4648,7 @@ make_continuation:
 				if (!src_destroy ||
 				    src_object->use_shared_copy)
 				{
-				    pmap_page_protect(m->phys_addr,
+				    vm_page_protect(m,
 						  src_entry->protection
 						& ~m->page_lock
 						& ~VM_PROT_WRITE);
@@ -4368,9 +4666,23 @@ make_continuation:
 				 *	the map is unlocked, anything
 				 *	can happen, we must lookup the
 				 *	map entry before continuing.
+				 *
+				 *	Hold the object meanwhile, since the
+				 *	memory can be removed.  But hold no
+				 *	page: replace those in the list by
+				 *	copies.  Whoever has the map locked
+				 *	then can be waiting for one of them,
+				 *	and the page which is missing here can
+				 *	be one of them, if it is in the region
+				 *	twice.
 				 */
+				src_object->ref_count++;
+				vm_object_unlock(src_object);
 				vm_map_unlock(src_map);
 				need_map_lookup = TRUE;
+				vm_map_copy_steal_pages(copy);
+				copied = TRUE;
+				vm_object_lock(src_object);
 retry:
 				result_prot = VM_PROT_READ;
 
@@ -4408,21 +4720,37 @@ retry:
 					 *	In the continuation case, the
 					 *	next continuation call will
 					 *	get this error if it persists.
+					 *	The entry can have changed, so
+					 *	look it up again.
 					 */
+					vm_object_deallocate(src_object);
 					vm_map_lock(src_map);
 					if (is_cont &&
-					    copy->cpy_npages != 0)
+					    copy->cpy_npages != 0 &&
+					    vm_map_lookup_entry(src_map,
+								src_start,
+								&src_entry)) {
+						need_map_lookup = FALSE;
 						goto make_continuation;
+					}
 
 					result = KERN_MEMORY_ERROR;
 					goto error;
 				}
 
+				/*
+				 *	The page is in an object below this
+				 *	one.  Objects are locked from the top
+				 *	down, so unlock that one first.  It
+				 *	keeps the page, which is busy.
+				 */
 				if (top_page != VM_PAGE_NULL) {
+					vm_object_unlock(m->object);
 					vm_object_lock(src_object);
 					VM_PAGE_FREE(top_page);
 					vm_object_paging_end(src_object);
 					vm_object_unlock(src_object);
+					vm_object_lock(m->object);
 				 }
 
 				 /*
@@ -4447,6 +4775,15 @@ retry:
 			 */
 			copy->cpy_page_list[copy->cpy_npages++] = m;
 			vm_object_unlock(m->object);
+
+			/*
+			 *	Do not hold this page either when the map
+			 *	is locked again.
+			 */
+			if (need_map_lookup) {
+				vm_map_copy_steal_pages(copy);
+				vm_object_deallocate(src_object);
+			}
 		}
 
 		/*
@@ -4486,7 +4823,8 @@ retry:
 	 *	object, but we may have to copy them.
 	 *
 	 *	At this point every page in the list is busy
-	 *	and holds a paging reference to its object.
+	 *	and holds a paging reference to its object, or
+	 *	is a copy already.
 	 *	When we're done stealing, every page is busy,
 	 *	and in no object (m->tabled == FALSE).
 	 */
@@ -4534,6 +4872,8 @@ retry:
 			 *	the pmap module.  Maybe later.
  			 */
 			m = copy->cpy_page_list[i];
+			if (!m->tabled)
+				continue;
 			src_object = m->object;
 			vm_object_lock(src_object);
 
@@ -4571,7 +4911,6 @@ retry:
 				    	vm_map_clip_end(src_map, src_entry,
 						src_start + src_size);
 
-					assert(src_entry->wired_count > 0);
 					vm_map_entry_reset_wired(src_map, src_entry);
 					unwire_end = src_entry->vme_end;
 				        pmap_pageable(vm_map_pmap(src_map),
@@ -4579,9 +4918,18 @@ retry:
 				    }
 
 				    /*
-				     *	Step 2: Unwire the page.
-				     *	pmap_remove handles this for us.
+				     *	Step 2: Unwire the page.  The
+				     *	wiring is taken away below.
 				     */
+				    if (vm_map_pmap(src_map) != kernel_pmap) {
+					phys_addr_t	pa;
+
+					(void) pmap_unwire(vm_map_pmap(src_map),
+							   &page_vaddr,
+							   page_vaddr
+							   + PAGE_SIZE,
+							   &pa);
+				    }
 				    vm_object_lock(src_object);
 				}
 
@@ -4658,6 +5006,13 @@ retry:
 	}
 
 	vm_map_unlock(src_map);
+
+	/*
+	 *	Either all of the pages in a list are in objects or none
+	 *	of them is.
+	 */
+	if (copied && !steal_pages)
+		vm_map_copy_steal_pages(copy);
 
 	*copy_result = copy;
 	return(result);
@@ -4755,9 +5110,7 @@ vm_map_t vm_map_fork(vm_map_t old_map)
 
 			    if (!old_entry->needs_copy &&
 				(old_entry->protection & VM_PROT_WRITE)) {
-			    	pmap_protect(vm_map_pmap(old_map),
-					     old_entry->vme_start,
-					     old_entry->vme_end,
+				vm_map_entry_pmap_protect(old_map, old_entry,
 					     old_entry->protection &
 					     	~VM_PROT_WRITE);
 			    }
@@ -4775,6 +5128,7 @@ vm_map_t vm_map_fork(vm_map_t old_map)
 			vm_object_lock(object);
 			object->use_shared_copy = TRUE;
 			object->ref_count++;
+			object->mapped_once = FALSE;
 			vm_object_unlock(object);
 
 			new_entry = vm_map_entry_create(new_map);
@@ -4842,6 +5196,16 @@ vm_map_t vm_map_fork(vm_map_t old_map)
 					 */
 
 					if (src_needs_copy && !old_entry->needs_copy) {
+						/*
+						 *	Without read access this
+						 *	removes the mappings.
+						 */
+						if ((old_entry->protection &
+						     VM_PROT_READ) == 0)
+							vm_map_entry_release_wirings(
+								old_map,
+								old_entry);
+
 						vm_object_pmap_protect(
 							old_entry->object.vm_object,
 							old_entry->offset,
@@ -5080,7 +5444,8 @@ kern_return_t vm_map_lookup(
 			 *	Make a new object, and place it in the
 			 *	object chain.  Note that no new references
 			 *	have appeared -- one just moved from the
-			 *	map to the new object.
+			 *	map to the new object.  If the copy is gone
+			 *	meanwhile, the object can stay.
 			 */
 
 			if (vm_map_lock_read_to_write(map)) {
@@ -5088,12 +5453,7 @@ kern_return_t vm_map_lookup(
 			}
 			atomic_fetch_add(&map->timestamp, 1);
 
-			vm_object_shadow(
-			    &entry->object.vm_object,
-			    &entry->offset,
-			    (vm_size_t) (entry->vme_end - entry->vme_start));
-
-			entry->needs_copy = FALSE;
+			vm_map_entry_shadow(map, entry);
 
 			vm_map_lock_write_to_read(map);
 		}
@@ -5118,6 +5478,7 @@ kern_return_t vm_map_lookup(
 
 		entry->object.vm_object = vm_object_allocate(
 				(vm_size_t)(entry->vme_end - entry->vme_start));
+		entry->object.vm_object->mapped_once = TRUE;
 		entry->offset = 0;
 		vm_map_lock_write_to_read(map);
 	}

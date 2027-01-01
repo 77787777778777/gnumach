@@ -352,6 +352,8 @@ MACRO_END
 
 #define UNLOCK_PVH(index)	(unlock_pvh_pai(index))
 
+static void wait_for_cpus(cpu_set cpus, pmap_t pmap);
+
 #define PMAP_UPDATE_TLBS(pmap, s, e) \
 MACRO_BEGIN \
 	cpu_set	cpu_mask = 1 << cpu_number(); \
@@ -363,11 +365,10 @@ MACRO_BEGIN \
 	/* find other cpus using the pmap */ \
 	users = (pmap)->cpus_using & ~cpu_mask; \
 	if (users) { \
-	    /* signal them, and wait for them to finish */ \
-	    /* using the pmap */ \
+	    /* signal them, and wait until they have flushed */ \
+	    /* or are not using the pmap */ \
 	    signal_cpus(users, (pmap), (s), (e)); \
-	    while ((pmap)->cpus_using & cpus_active & ~cpu_mask) \
-		cpu_pause(); \
+	    wait_for_cpus(users, (pmap)); \
 	} \
  \
 	/* invalidate our own TLB if pmap is in use */ \
@@ -1940,9 +1941,10 @@ void pmap_remove(
  *
  *	Function:
  *		Lower the permission for all mappings to a given
- *		page.
+ *		page.  Return how many wired mappings of tasks were
+ *		removed.
  */
-void pmap_page_protect(
+unsigned int pmap_page_protect(
 	phys_addr_t	phys,
 	vm_prot_t	prot)
 {
@@ -1953,13 +1955,14 @@ void pmap_page_protect(
 	pmap_t			pmap;
 	int			spl;
 	boolean_t		remove;
+	unsigned int		nr_unwired = 0;
 
 	assert(phys != vm_page_fictitious_addr);
 	if (!valid_page(phys)) {
 	    /*
 	     *	Not a managed page.
 	     */
-	    return;
+	    return 0;
 	}
 
 	/*
@@ -1971,7 +1974,7 @@ void pmap_page_protect(
 		remove = FALSE;
 		break;
 	    case VM_PROT_ALL:
-		return;	/* nothing to do */
+		return 0;	/* nothing to do */
 	    default:
 		remove = TRUE;
 		break;
@@ -2024,6 +2027,8 @@ void pmap_page_protect(
 
 		    if (*pte & INTEL_PTE_WIRED) {
 			pmap->stats.wired_count--;
+			if (pmap != kernel_pmap)
+			    nr_unwired++;
 		    }
 
 		    {
@@ -2101,6 +2106,8 @@ void pmap_page_protect(
 	}
 
 	PMAP_WRITE_UNLOCK(spl);
+
+	return nr_unwired;
 }
 
 /*
@@ -2675,6 +2682,76 @@ void pmap_change_wiring(
 }
 
 /*
+ *	Routine:	pmap_unwire
+ *	Function:
+ *		Find the first wired mapping from *VA on, but before
+ *		END, and take its wired mark away.  Return FALSE if
+ *		there is none, else TRUE, the address of the mapping
+ *		in *VA, and that of the page in *PA.
+ *
+ *		The mapping stays, but it can be removed by
+ *		pmap_collect from now on.
+ */
+boolean_t pmap_unwire(
+	pmap_t		pmap,
+	vm_offset_t	*va,
+	vm_offset_t	end,
+	phys_addr_t	*pa)
+{
+	pt_entry_t	*pde, *pte;
+	vm_offset_t	v = *va, l;
+	boolean_t	found = FALSE;
+	int		i;
+	int		spl;
+
+	if (pmap == PMAP_NULL || pmap_wired_count(pmap) == 0)
+	    return FALSE;
+
+	PMAP_READ_LOCK(pmap, spl);
+
+	while (!found && v < end) {
+	    l = (v + PDE_MAPPED_SIZE) & ~(PDE_MAPPED_SIZE-1);
+	    if (l > end || l < v)
+		l = end;
+
+	    pde = pmap_pde(pmap, v);
+	    if (pde == PT_ENTRY_NULL || !(*pde & INTEL_PTE_VALID)) {
+		v = l;
+		continue;
+	    }
+
+	    pte = (pt_entry_t *)ptetokv(*pde);
+	    for (pte = &pte[ptenum(v)];
+		 v < l;
+		 pte += ptes_per_vm_page, v += PAGE_SIZE) {
+		if (!(*pte & INTEL_PTE_WIRED))
+		    continue;
+
+		*va = v;
+		*pa = pte_to_pa(*pte);
+		found = TRUE;
+
+		pmap->stats.wired_count--;
+		i = ptes_per_vm_page;
+		do {
+#ifdef	MACH_PV_PAGETABLES
+		    if (!(hyp_mmu_update_pte(kv_to_ma(pte), *pte & ~INTEL_PTE_WIRED)))
+			panic("%s:%d could not unwire pte %p\n",__FILE__,__LINE__,pte);
+#else	/* MACH_PV_PAGETABLES */
+		    pte_clear_bits(pte, INTEL_PTE_WIRED);
+#endif	/* MACH_PV_PAGETABLES */
+		    pte++;
+		} while (--i > 0);
+		break;
+	    }
+	}
+
+	PMAP_READ_UNLOCK(pmap, spl);
+
+	return found;
+}
+
+/*
  *	Routine:	pmap_extract
  *	Function:
  *		Extract the physical page address associated
@@ -2839,6 +2916,12 @@ void pmap_collect(pmap_t p)
 					} while (--i > 0);
 				    }
 
+				    /*
+				     * Processors using the pmap can walk the
+				     * pte page until their TLBs are flushed.
+				     */
+				    PMAP_UPDATE_TLBS(p, VM_MIN_USER_ADDRESS, VM_MAX_USER_ADDRESS);
+
 				    PMAP_READ_UNLOCK(p, spl);
 
 				    /*
@@ -2858,8 +2941,6 @@ void pmap_collect(pmap_t p)
 	}
 #endif /* __x86_64__ */
 #endif /* PAE */
-
-	PMAP_UPDATE_TLBS(p, VM_MIN_USER_ADDRESS, VM_MAX_USER_ADDRESS);
 
 	PMAP_READ_UNLOCK(p, spl);
 	return;
@@ -3321,39 +3402,30 @@ boolean_t pmap_is_referenced(phys_addr_t phys)
 * than splvm blocks out update interrupts, and that such code does not
 * touch pageable pages.
 *
-* A shootdown interrupt serves another function besides signaling a
-* processor to invalidate. The interrupt routine (pmap_update_interrupt)
-* waits for the both the pmap lock (and the kernel pmap lock) to clear,
-* preventing user code from making implicit pmap updates while the
-* sending processor is performing its update. (This could happen via a
-* user data write reference that turns on the modify bit in the page
-* table). It must wait for any kernel updates that may have started
-* concurrently with a user pmap update because the IPC code
-* changes mappings.
-* Spinning on the VALUES of the locks is sufficient (rather than
-* having to acquire the locks) because any updates that occur subsequent
-* to finding the lock unlocked will be signaled via another interrupt.
-* (This assumes the interrupt is cleared before the low level interrupt code
-* calls pmap_update_interrupt()).
+* PMAP_UPDATE_TLBS() is called after the page table entries have been
+* changed, not before.  So each request in the list of a cpu belongs to
+* changes which have been made.  The cpu has only to flush for it, and need
+* not wait for the update it belongs to.
 *
-* The signaling processor must wait for any implicit updates in progress
-* to terminate before continuing with its update. Thus it must wait for an
-* acknowledgement of the interrupt from each processor for which such
-* references could be made. For maintaining this information, a set
-* cpus_active is used. A cpu is in this set if and only if it can
-* use a pmap. When pmap_update_interrupt() is entered, a cpu is removed from
-* this set; when all such cpus are removed, it is safe to update.
+* The signaling processor must wait until no other one can use an old
+* translation, before it goes on and, for instance, frees the page.  For
+* each cpu which uses the pmap this is so
+* - when it has flushed.  It resets cpu_update_needed then.  The request
+*   is in the list before that is set, so if it is not set any more, the
+*   request has been done, by whichever interrupt.
+* - or when it is not in the set cpus_active.  A cpu is in this set if and
+*   only if it can use a pmap.  Before it can do so again, it looks at
+*   cpu_update_needed, or takes the interrupt.
+* This has to be looked at for each cpu by itself.  They are not all out of
+* cpus_active at the same time, as those which are done go on.
 *
 * Before attempting to acquire the update lock on a pmap, a cpu (A) must
 * be at least at the priority of the interprocessor interrupt
-* (splip<=splvm). Otherwise, A could grab a lock and be interrupted by a
-* kernel update; it would spin forever in pmap_update_interrupt() trying
-* to acquire the user pmap lock it had already acquired. Furthermore A
-* must remove itself from cpus_active.  Otherwise, another cpu holding
-* the lock (B) could be in the process of sending an update signal to A,
-* and thus be waiting for A to remove itself from cpus_active. If A is
-* spinning on the lock at priority this will never happen and a deadlock
-* will result.
+* (splip<=splvm). Furthermore A must remove itself from cpus_active.
+* Otherwise, another cpu holding the lock (B) could be in the process of
+* sending an update signal to A, and thus be waiting for A to flush or to
+* remove itself from cpus_active. If A is spinning on the lock at priority
+* this will never happen and a deadlock will result.
 */
 
 /*
@@ -3401,6 +3473,26 @@ void    signal_cpus(
 }
 
 /*
+ *	Wait until each of these cpus has done what signal_cpus has asked it
+ *	for, or cannot use the pmap.
+ */
+static void wait_for_cpus(
+	cpu_set		cpus,
+	pmap_t		pmap)
+{
+	int			which_cpu;
+
+	while ((which_cpu = __builtin_ffs(cpus)) != 0) {
+	    which_cpu -= 1;	/* convert to 0 origin */
+
+	    while ((pmap->cpus_using & cpus_active & (1 << which_cpu)) &&
+		   cpu_update_needed[which_cpu])
+		cpu_pause();
+	    cpus &= ~(1 << which_cpu);
+	}
+}
+
+/*
  *	This is called at splvm
  */
 void process_pmap_updates(pmap_t my_pmap)
@@ -3442,9 +3534,7 @@ void pmap_update_interrupt(void)
 
 	/*
 	 *	Exit now if we're idle.  We'll pick up the update request
-	 *	when we go active, and we must not put ourselves back in
-	 *	the active set because we'll never process the interrupt
-	 *	while we're idle (thus hanging the system).
+	 *	when we go active.
 	 */
 	if (cpus_idle & (1 << my_cpu))
 	    return;
@@ -3464,26 +3554,13 @@ void pmap_update_interrupt(void)
 	 */
 	s = splvm();
 
+	/*
+	 *	The cpu which has sent a request waits for us.  Do not wait
+	 *	for it to finish: while it changes the pmap again and again,
+	 *	we would hardly ever see the lock free.
+	 */
 	do {
-
-	    /*
-	     *	Indicate that we're not using either user or kernel
-	     *	pmap.
-	     */
-	    i_bit_clear(my_cpu, &cpus_active);
-
-	    /*
-	     *	Wait for any pmap updates in progress, on either user
-	     *	or kernel pmap.
-	     */
-	    while (my_pmap->lock.lock_data ||
-		   kernel_pmap->lock.lock_data)
-		cpu_pause();
-
 	    process_pmap_updates(my_pmap);
-
-	    i_bit_set(my_cpu, &cpus_active);
-
 	} while (cpu_update_needed[my_cpu]);
 
 	splx(s);

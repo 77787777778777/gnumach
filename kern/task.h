@@ -65,7 +65,8 @@ struct task {
 	unsigned char	assign_active;	/* waiting for may_assign */
 	unsigned char	active:1,	/* Task has not been terminated */
 	/* boolean_t */ may_assign:1,	/* can assigned pset be changed? */
-			essential:1;	/* Is this task essential for the system? */
+			essential:1,	/* Is this task essential for the system? */
+	/* boolean_t */ out_of_memory:1; /* Is it chosen to release its memory? */
 
 	/* Miscellaneous */
 	vm_map_t	map;		/* Address space description */
@@ -196,6 +197,7 @@ extern void		task_reference(task_t);
 extern void		task_deallocate(task_t);
 extern void		task_hold_locked(task_t);
 extern kern_return_t	task_hold(task_t);
+extern void		task_call_failed(void);
 extern kern_return_t	task_dowait(task_t, boolean_t);
 extern kern_return_t	task_release(task_t);
 

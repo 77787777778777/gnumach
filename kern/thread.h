@@ -83,6 +83,7 @@ struct thread {
 			unsigned	state:16;
 			unsigned	wake_active:1;
 			unsigned	active:1;
+			unsigned	ends_task:1;
 		};
 		event_t	event_key;
 /* These keys can be used with thread_wakeup and friends.  */
@@ -152,6 +153,8 @@ struct thread {
 	vm_offset_t	recover;	/* page fault recovery (copyin/out) */
 	unsigned int vm_privilege;	/* Can use reserved memory?
 					   Implemented as a counter */
+	unsigned int vm_grant;		/* How many reserved pages can be used
+					   when no memory comes free? */
 
 	/* User-visible scheduling state */
 	int		user_stop_count;	/* outstanding stops */
@@ -215,6 +218,12 @@ struct thread {
 	timer_data_t	system_timer;	/* system mode timer */
 	timer_save_data_t user_timer_save;  /* saved user timer value */
 	timer_save_data_t system_timer_save;  /* saved sys timer val. */
+#if	THREAD_TSC_TIME
+	uint64_t	run_tsc;	/* cycles this thread has run */
+	volatile unsigned int run_seq;	/* odd while run_tsc changes */
+	uint64_t	last_user_ns;	/* times told last */
+	uint64_t	last_system_ns;
+#endif
 	unsigned int	cpu_delta;	/* cpu usage since last update */
 	unsigned int	sched_delta;	/* weighted cpu usage since update */
 
@@ -228,6 +237,8 @@ struct thread {
 	/* Ast/Halt data structures */
 	/* Defined above */
 	/* boolean_t	active;		   how alive is the thread */
+	/* boolean_t	ends_task;	   terminates its own task: a hold is
+					   counted, but does not stop it */
 	int		ast;    	/* ast's needed.  See ast.h */
 
 	/* Processor data structures */
