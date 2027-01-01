@@ -4519,7 +4519,13 @@ make_continuation:
 			    copy->cpy_cont = vm_map_copyin_page_list_cont;
 
 			    src_end = src_start;
-			    vm_map_clip_end(src_map, src_entry, src_end);
+			    /*
+			     *	If the list ended with the entry before, there
+			     *	is nothing to clip.  It would leave an empty
+			     *	entry in the map.
+			     */
+			    if (src_end > src_entry->vme_start)
+				vm_map_clip_end(src_map, src_entry, src_end);
 			    break;
 			}
 
