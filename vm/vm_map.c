@@ -4371,13 +4371,16 @@ make_continuation:
 				 *	can happen, we must lookup the
 				 *	map entry before continuing.
 				 *
-				 *	Hold no page meanwhile: replace those
-				 *	in the list by copies.  Whoever has
-				 *	the map locked then can be waiting for
-				 *	one of them, and the page which is
-				 *	missing here can be one of them, if it
-				 *	is in the region twice.
+				 *	Hold the object meanwhile, since the
+				 *	memory can be removed.  But hold no
+				 *	page: replace those in the list by
+				 *	copies.  Whoever has the map locked
+				 *	then can be waiting for one of them,
+				 *	and the page which is missing here can
+				 *	be one of them, if it is in the region
+				 *	twice.
 				 */
+				src_object->ref_count++;
 				vm_object_unlock(src_object);
 				vm_map_unlock(src_map);
 				need_map_lookup = TRUE;
@@ -4424,6 +4427,7 @@ retry:
 					 *	The entry can have changed, so
 					 *	look it up again.
 					 */
+					vm_object_deallocate(src_object);
 					vm_map_lock(src_map);
 					if (is_cont &&
 					    copy->cpy_npages != 0 &&
@@ -4480,8 +4484,10 @@ retry:
 			 *	Do not hold this page either when the map
 			 *	is locked again.
 			 */
-			if (need_map_lookup)
+			if (need_map_lookup) {
 				vm_map_copy_steal_pages(copy);
+				vm_object_deallocate(src_object);
+			}
 		}
 
 		/*
