@@ -308,6 +308,7 @@ USER_TESTS := \
 	tests/test-vm-copy-shadow \
 	tests/test-vm-copy-unavailable \
 	tests/test-vm-copy-overwrite \
+	tests/test-vm-copy-wanted \
 	tests/test-machmsg \
 	tests/test-terminate-copyin \
 	tests/test-vm-proxy \
@@ -396,6 +397,10 @@ tests/test-clock-jump.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 # Here one thread copies while another changes the map.
 tests/test-vm-copy-overwrite.iso: GNUMACH_ARGS += default_pset_cpus=2
+
+# Here two threads copy two pages of one object crosswise on different
+# processors.
+tests/test-vm-copy-wanted.iso: GNUMACH_ARGS += default_pset_cpus=100
 
 # How soon the kernel uses which memory depends on how much there is.
 tests/test-low-memory: QEMU_OPTS += -m 256
