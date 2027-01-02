@@ -2107,7 +2107,16 @@ kern_return_t	vm_fault_copy(
 			vm_page_zero_fill(dst_page);
 		else
 			vm_page_copy(src_page, dst_page);
+
+		/*
+		 *	dirty shares a word with busy and wanted.  A thread
+		 *	which finds the page busy sets wanted under the object
+		 *	lock; set dirty under the lock too, so it cannot erase
+		 *	a wanted which was set between the read and the write.
+		 */
+		vm_object_lock(dst_page->object);
 		dst_page->dirty = TRUE;
+		vm_object_unlock(dst_page->object);
 
 		/*
 		 *	Unlock everything, and return
