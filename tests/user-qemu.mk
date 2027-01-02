@@ -288,6 +288,7 @@ USER_TESTS := \
 	tests/test-vm \
 	tests/test-vm-map-race \
 	tests/test-vm-pager-create \
+	tests/test-vm-pager-ready \
 	tests/test-vm-pager-error-lock \
 	tests/test-vm-pager-port-refs \
 	tests/test-vm-object-lookup \
@@ -385,6 +386,9 @@ tests/test-default-pset-cpus: QEMU_SMP = 4
 tests/test-default-pset-cpus.iso: GNUMACH_ARGS += default_pset_cpus=2
 # Here one thread writes to a page while another one asks for it.
 tests/test-vm-wired-writeback.iso: GNUMACH_ARGS += default_pset_cpus=2
+# One thread touches new pages of an object while another one has its pager
+# made.
+tests/test-vm-pager-ready.iso: GNUMACH_ARGS += default_pset_cpus=2
 tests/test-default-pset-cpus-all.iso: GNUMACH_ARGS += default_pset_cpus=100
 # Threads on two processors use the same bucket of gsync.
 tests/test-gsync-contention.iso: GNUMACH_ARGS += default_pset_cpus=2
